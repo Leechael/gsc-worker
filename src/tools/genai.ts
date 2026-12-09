@@ -1,8 +1,10 @@
 /**
- * GenAI / AEO query-insight tools — placeholder (plan §10-3).
+ * Placeholder for extra generative-AI helpers.
  *
- * Deliberately empty: GSC API 没有任何 generative/AI 字段，任何此类工具都
- * 只能是启发式，必须标注「启发式，非官方数据」。默认关闭
- * (GSC_ENABLE_GENAI=false)；实现时放这里。
+ * Aggregate generative AI clicks, impressions, and CTR are available on the
+ * Search Analytics tools via scope=generativeAi. This module stays empty:
+ * AI Overviews and AI Mode are not separate API fields, and query-level
+ * breakdowns are not included. Anything added here would be a heuristic and
+ * must be labeled as such. Off unless GSC_ENABLE_GENAI=true.
  */
 export const GENAI_FEATURE_FLAG = 'GSC_ENABLE_GENAI';

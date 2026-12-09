@@ -317,5 +317,7 @@ test('tool descriptions document the three capabilities without claiming isolate
   assert.match(tools.get_advanced_search_analytics!.description ?? '', /brandedClassification/);
   assert.match(tools.get_advanced_search_analytics!.description ?? '', /not AI Overview or AI Mode/);
   assert.match(tools.get_search_by_page_query!.description ?? '', /cannot return webMultimodal/);
-  assert.match(tools.get_capabilities!.description ?? '', /no AI Overview \/ AI Mode data via API/);
+  assert.match(tools.get_capabilities!.description ?? '', /scope=generativeAi returns aggregate clicks, impressions, and CTR/);
+  assert.match(tools.get_capabilities!.description ?? '', /AI Overviews and AI Mode are not separate API fields/);
+  assert.match(tools.get_search_by_page_query!.description ?? '', /does not accept scope/);
 });

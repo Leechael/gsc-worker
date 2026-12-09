@@ -151,6 +151,10 @@ test('get_capabilities at the read tier hints at both write and destructive tool
   assert.match(text, /write tools: set TOOL_TIER=write/);
   assert.match(text, /destructive tools \(add_site\/delete_site\/delete_sitemap\): set TOOL_TIER=destructive/);
   assert.doesNotMatch(text, /Write \(scope tier write\):/);
+  assert.match(text, /scope=generativeAi/);
+  assert.match(text, /sc-creator-profile:/);
+  assert.match(text, /AI Overviews and AI Mode are not separate API fields/);
+  assert.doesNotMatch(text, /ONLY in the GSC web UI/);
 });
 
 test('get_capabilities at the write tier lists write tools and hints only at destructive tools', async () => {

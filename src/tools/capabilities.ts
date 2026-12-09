@@ -8,14 +8,23 @@ import { GOOGLE_SCOPE_FULL } from '../lib/config.js';
 import { toolAnnotations } from '../mcp/tool-annotations.js';
 import { GSC_TOOLS } from './tool-tiers.js';
 
-const AEO_GEO_BOUNDARY = `
-AEO/GEO CAPABILITY BOUNDARY:
-- AI Overviews / AI Mode performance is available ONLY in the GSC web UI
-  (Generative AI performance report) or via export. The Search Console API
-  has no independent AI Overview or AI Mode fields; they cannot be isolated.
+const GENERATIVE_AI_BOUNDARY = `
+GENERATIVE AI AND PLATFORM PROPERTIES:
+- scope=generativeAi on the Search Analytics tools returns aggregate generative AI
+  clicks, impressions, and CTR. Supported search_type values: web, webMultimodal,
+  discover. Data starts 2026-05-18. Omit scope, or pass overall, for overall
+  performance including generative AI.
+- Average position is not returned when scope is generativeAi, or when search_type
+  is discover or googleNews. Query-level breakdowns are not included for generative
+  AI. AI Overviews and AI Mode are not separate API fields.
 - search_type=webMultimodal is Google Lens, Circle to Search on Android, and
   image uploads in Google Search. It is not AI Overview or AI Mode.
-- Do NOT infer AI exposure from searchAppearance or position values.
+- Do NOT infer AI Overview versus AI Mode from searchAppearance or position.
+- Platform properties (YouTube, Instagram, TikTok, and X) appear in list_properties
+  and get_site_details. site_url uses the sc-creator-profile: prefix (for example
+  sc-creator-profile:tiktok.com/user/xyz) and may include platform_property.platform
+  plus an optional handle. Use that exact site_url for Search Analytics. The API
+  does not support adding or deleting platform properties.
 `.trim();
 
 /** Tools available at each scope tier (plan §6.1). */
@@ -63,7 +72,7 @@ export function registerCapabilitiesTools(server: McpServer, svc: ServerServices
       description:
         'Get a full list of available tools, current auth status, scope tier, and how to get started. ' +
         'ALWAYS call this first when asked what tools are available or how to get started. ' +
-        'Also documents the AEO/GEO capability boundary (no AI Overview / AI Mode data via API).',
+        'Also documents the generative AI boundary: scope=generativeAi returns aggregate clicks, impressions, and CTR; AI Overviews and AI Mode are not separate API fields.',
     },
     async () => {
       const status = await svc.tokenProvider.status();
@@ -146,7 +155,7 @@ export function registerCapabilitiesTools(server: McpServer, svc: ServerServices
         notEnabled.push('  - destructive tools (add_site/delete_site/delete_sitemap): set TOOL_TIER=destructive');
         lines.push('', 'Not enabled at the current tier:', ...notEnabled);
       }
-      lines.push(...engineCapabilityLines(svc.config), '', AEO_GEO_BOUNDARY, '');
+      lines.push(...engineCapabilityLines(svc.config), '', GENERATIVE_AI_BOUNDARY, '');
       return textResult(lines.join('\n'));
     },
   );

@@ -11,17 +11,25 @@ import {
 } from '../lib/enums.js';
 import { isValidISODate, lastNDays } from '../lib/dates.js';
 import {
-  BRANDED_EMPTY_NOTE,
+  SEARCH_SCOPE_DESCRIPTION,
+  analyticsResultNotes,
   crossFieldError,
   dimensionFilterGroupsPayload,
   parseDimensionList,
   parseFilterLists,
+  positionAnnotation,
+  positionOmitted,
+  resolveSearchScope,
   resolveSearchType,
+  scopeAnnotation,
+  searchMetricFields,
   usesBrandedClassification,
   validateOrdinaryFilter,
   type DimensionFilter,
   type FilterList,
 } from '../lib/search-analytics-constraints.js';
+import { LISTED_SITE_URL_HINT } from '../lib/site-url.js';
+import type { SearchScope } from '../lib/enums.js';
 import { errorText, errorResult, jsonError, jsonResult } from './helpers.js';
 import { toolAnnotations } from '../mcp/tool-annotations.js';
 import { GSC_TOOLS } from './tool-tiers.js';
@@ -72,18 +80,46 @@ interface SearchAnalyticsResponse {
 type ActiveFilter = DimensionFilter;
 
 /** Shared row mapping: keys → dimension fields + rounded metrics (matches analytics.ts). */
-function mapRows(rows: SearchAnalyticsRow[], dimensionList: readonly string[]): Record<string, unknown>[] {
+function mapRows(
+  rows: SearchAnalyticsRow[],
+  dimensionList: readonly string[],
+  positionReturned: boolean,
+): Record<string, unknown>[] {
   return rows.map((row) => {
     const entry: Record<string, unknown> = {};
     dimensionList.forEach((dim, i) => {
       entry[dim] = row.keys?.[i] ?? null;
     });
-    entry.clicks = row.clicks ?? 0;
-    entry.impressions = row.impressions ?? 0;
-    entry.ctr = Number((row.ctr ?? 0).toFixed(4));
-    entry.position = Number((row.position ?? 0).toFixed(1));
+    Object.assign(entry, searchMetricFields(row, { positionReturned }));
     return entry;
   });
+}
+
+/** Period comparison position fields. Omitted requests do not invent a position of 0. */
+function comparisonPosition(
+  p1: SearchAnalyticsRow,
+  p2: SearchAnalyticsRow,
+  positionReturned: boolean,
+): Record<string, number> {
+  if (positionReturned) {
+    return {
+      p1_position: Number((p1.position ?? 0).toFixed(1)),
+      p2_position: Number((p2.position ?? 0).toFixed(1)),
+      position_diff: Number(((p2.position ?? 0) - (p1.position ?? 0)).toFixed(1)),
+    };
+  }
+  const out: Record<string, number> = {};
+  const p1Has = typeof p1.position === 'number' && Number.isFinite(p1.position);
+  const p2Has = typeof p2.position === 'number' && Number.isFinite(p2.position);
+  if (p1Has) out.p1_position = Number(p1.position!.toFixed(1));
+  if (p2Has) out.p2_position = Number(p2.position!.toFixed(1));
+  if (p1Has && p2Has) out.position_diff = Number((p2.position! - p1.position!).toFixed(1));
+  return out;
+}
+
+function queryBody(body: Record<string, unknown>, scope: SearchScope | undefined): Record<string, unknown> {
+  if (scope === undefined) return body;
+  return { ...body, scope };
 }
 
 /** Inclusive day count between two YYYY-MM-DD dates (UTC math, DST-safe). */
@@ -181,71 +217,71 @@ export function registerAdvancedAnalyticsTools(server: McpServer, svc: ServerSer
       annotations: toolAnnotations(GSC_TOOLS, 'get_performance_overview'),
       title: 'Performance overview',
       description:
-        'Get a performance overview for a specific property: total clicks/impressions/CTR/position ' +
-        'plus a daily trend. Dates are computed in Pacific Time. Optional search_type includes webMultimodal ' +
-        '(Lens / Circle to Search / image uploads), which is not AI Overview or AI Mode.',
+        'Get a performance overview for a specific property: total clicks, impressions, CTR, and position when the API returns it, ' +
+        'plus a daily trend. Dates are computed in Pacific Time. Optional scope is overall (default when omitted) or generativeAi. ' +
+        'generativeAi returns aggregate generative AI clicks, impressions, and CTR for search_type web, webMultimodal, or discover (data from 2026-05-18). ' +
+        'Average position is omitted for generativeAi, discover, and googleNews. AI Overviews and AI Mode are not separate API fields. ' +
+        'search_type webMultimodal is Lens / Circle to Search / image uploads, not AI Overview or AI Mode.',
       inputSchema: z.object({
-        site_url: z.string().describe(
-          'Exact GSC property URL from list_properties (e.g. "https://example.com/" or "sc-domain:example.com").',
-        ),
+        site_url: z.string().describe(LISTED_SITE_URL_HINT),
         days: z.number().int().min(1).max(5000).default(28)
           .describe('Number of days to look back (default 28, covering exactly 28 days inclusive).'),
         search_type: z.string().default('web').describe(
-          'Search type: web, image, video, news, discover, googleNews, or webMultimodal (case-insensitive, default web).',
+          'Search type: web, image, video, news, discover, googleNews, or webMultimodal (case-insensitive, default web). ' +
+          'scope generativeAi is supported for web, webMultimodal, and discover only.',
         ),
+        scope: z.string().nullish().describe(SEARCH_SCOPE_DESCRIPTION),
       }),
     },
-    async ({ site_url, days, search_type = 'web' }) => {
+    async ({ site_url, days, search_type = 'web', scope }) => {
       try {
         const parsedType = resolveSearchType(search_type);
         if (!parsedType.ok) return jsonError({ error: parsedType.error });
+        const parsedScope = resolveSearchScope(scope, parsedType.type);
+        if (!parsedScope.ok) return jsonError({ error: parsedScope.error });
         const { start, end } = lastNDays(days);
         const dataState = dataStateToWire(svc.config.dataState);
-
-        const totalResp = await querySearchAnalytics(svc, site_url, {
+        const positionReturned = !positionOmitted(parsedType.type, parsedScope.scope);
+        const shared = {
           startDate: start,
           endDate: end,
+          type: parsedType.type,
+          dataState,
+        };
+
+        const totalResp = await querySearchAnalytics(svc, site_url, queryBody({
+          ...shared,
           dimensions: [],
-          type: parsedType.type,
           rowLimit: 1,
-          dataState,
-        });
+        }, parsedScope.scope));
 
-        const trendResp = await querySearchAnalytics(svc, site_url, {
-          startDate: start,
-          endDate: end,
+        const trendResp = await querySearchAnalytics(svc, site_url, queryBody({
+          ...shared,
           dimensions: ['date'],
-          type: parsedType.type,
           rowLimit: days,
-          dataState,
-        });
+        }, parsedScope.scope));
 
         const totalsRow = totalResp.rows?.[0];
         const trendRows = [...(trendResp.rows ?? [])].sort((a, b) => (a.keys?.[0] ?? '').localeCompare(b.keys?.[0] ?? ''));
         const dailyTrend = trendRows.map((row) => ({
           date: row.keys?.[0] ?? null,
-          clicks: row.clicks ?? 0,
-          impressions: row.impressions ?? 0,
-          ctr: Number((row.ctr ?? 0).toFixed(4)),
-          position: Number((row.position ?? 0).toFixed(1)),
+          ...searchMetricFields(row, { positionReturned }),
         }));
 
         const result: Record<string, unknown> = {
           site_url,
           date_range: { start, end, days },
           search_type: parsedType.type,
-          totals: totalsRow
-            ? {
-                clicks: totalsRow.clicks ?? 0,
-                impressions: totalsRow.impressions ?? 0,
-                ctr: Number((totalsRow.ctr ?? 0).toFixed(4)),
-                position: Number((totalsRow.position ?? 0).toFixed(1)),
-              }
-            : null,
+          ...scopeAnnotation(parsedScope.scope),
+          ...positionAnnotation(parsedType.type, parsedScope.scope),
+          totals: totalsRow ? searchMetricFields(totalsRow, { positionReturned }) : null,
           daily_trend: dailyTrend,
         };
         if (!totalsRow) {
-          result.note = `No performance data available for ${site_url} in the last ${days} days.`;
+          result.note = analyticsResultNotes({
+            base: `No performance data available for ${site_url} in the last ${days} days.`,
+            scope: parsedScope.scope,
+          });
         }
         // Completeness markers come from the date-grouped trend query.
         applyAnalyticsExtras(result, trendResp);
@@ -269,12 +305,13 @@ export function registerAdvancedAnalyticsTools(server: McpServer, svc: ServerSer
         'When grouping by the "hour" dimension, pass data_state="hourly_all" and keep the date range within 10 days. ' +
         `Filter operators include includingRegex and excludingRegex (RE2); each filter expression is at most ${FILTER_EXPRESSION_MAX} characters. ` +
         'search_type webMultimodal is Google Lens, Circle to Search on Android, and image uploads — not AI Overview or AI Mode — and cannot group or filter by query. ' +
+        'Optional scope=generativeAi returns aggregate generative AI clicks, impressions, and CTR when search_type is web, webMultimodal, or discover (data from 2026-05-18). ' +
+        'Average position is omitted for generativeAi, discover, and googleNews, so sort_by position is rejected in those cases. ' +
+        'Query-level generative AI breakdowns are not included. AI Overviews and AI Mode are not separate fields. ' +
         'brandedClassification groups or filters BRANDED vs NON_BRANDED (equals only); it cannot be combined with a query filter, data starts 2026-02-21, and empty rows do not mean zero traffic. ' +
         `filter_lists matches country or device against up to ${FILTER_LIST_MAX_EXPRESSIONS} exact values (implicit OR); that dimension cannot also appear in filters.`,
       inputSchema: z.object({
-        site_url: z.string().describe(
-          'Exact GSC property URL from list_properties (e.g. "https://example.com/" or "sc-domain:example.com").',
-        ),
+        site_url: z.string().describe(LISTED_SITE_URL_HINT),
         // Explicit JSON null is omitted, including on defaulted fields.
         start_date: z.string().nullish()
           .describe('Start date in YYYY-MM-DD format (defaults to 28 days ago, Pacific Time).'),
@@ -288,8 +325,10 @@ export function registerAdvancedAnalyticsTools(server: McpServer, svc: ServerSer
           ),
         search_type: nullMeansDefault(z.string(), 'web').describe(
           'Type of search results: web, image, video, news, discover, googleNews, or webMultimodal (case-insensitive, default web). ' +
-            'webMultimodal is Lens, Circle to Search, and image uploads; it cannot group or filter by query.',
+            'webMultimodal is Lens, Circle to Search, and image uploads; it cannot group or filter by query. ' +
+            'scope generativeAi is supported for web, webMultimodal, and discover only.',
         ),
+        scope: z.string().nullish().describe(SEARCH_SCOPE_DESCRIPTION),
         row_limit: nullMeansDefault(z.number().int().min(1).max(API_PAGE_MAX), 1000).describe(
           `Rows per API page (default 1000, max ${API_PAGE_MAX} per request).`,
         ),
@@ -342,6 +381,7 @@ export function registerAdvancedAnalyticsTools(server: McpServer, svc: ServerSer
       end_date,
       dimensions,
       search_type = 'web',
+      scope,
       row_limit,
       max_rows,
       start_row,
@@ -378,6 +418,15 @@ export function registerAdvancedAnalyticsTools(server: McpServer, svc: ServerSer
         const parsedType = resolveSearchType(search_type);
         if (!parsedType.ok) return jsonError({ error: parsedType.error });
         const resolvedType = parsedType.type;
+        const parsedScope = resolveSearchScope(scope, resolvedType);
+        if (!parsedScope.ok) return jsonError({ error: parsedScope.error });
+        const positionReturned = !positionOmitted(resolvedType, parsedScope.scope);
+        if (!positionReturned && sort_by === 'position') {
+          return jsonError({
+            error: 'sort_by "position" is not available because average position is not returned ' +
+              'when search_type is discover or googleNews, or when scope is generativeAi.',
+          });
+        }
 
         // data_state: per-call override (all/final/hourly_all) or fall back to the global setting.
         const resolvedDataState = (data_state ?? svc.config.dataState).toLowerCase().trim();
@@ -458,14 +507,14 @@ export function registerAdvancedAnalyticsTools(server: McpServer, svc: ServerSer
 
         const filterGroups = dimensionFilterGroupsPayload(activeFilters, activeFilterLists);
 
-        const baseBody: Record<string, unknown> = {
+        const baseBody = queryBody({
           startDate: start,
           endDate: end,
           dimensions: dimensionList,
           type: resolvedType,
           dataState: dataStateToWire(resolvedDataState as DataStateParam),
-        };
-        if (filterGroups) baseBody.dimensionFilterGroups = filterGroups;
+          ...(filterGroups ? { dimensionFilterGroups: filterGroups } : {}),
+        }, parsedScope.scope);
 
         // Automatic pagination (plan §7-5): row_limit caps each API page,
         // max_rows caps the total collected. The cursor advances by actual
@@ -498,9 +547,11 @@ export function registerAdvancedAnalyticsTools(server: McpServer, svc: ServerSer
 
         const hasMore = lastPageFull;
 
+        const annotations = {
+          ...scopeAnnotation(parsedScope.scope),
+          ...positionAnnotation(resolvedType, parsedScope.scope),
+        };
         if (collected.length === 0) {
-          const notes = [`No search analytics data found for ${site_url} with the specified parameters.`];
-          if (usesBrandedClassification(dimensionList, activeFilters)) notes.push(BRANDED_EMPTY_NOTE);
           const noData: Record<string, unknown> = {
             site_url,
             date_range: { start, end },
@@ -510,7 +561,12 @@ export function registerAdvancedAnalyticsTools(server: McpServer, svc: ServerSer
             filter_lists_applied: activeFilterLists,
             row_count: 0,
             rows: [],
-            note: notes.join(' '),
+            ...annotations,
+            note: analyticsResultNotes({
+              base: `No search analytics data found for ${site_url} with the specified parameters.`,
+              branded: usesBrandedClassification(dimensionList, activeFilters),
+              scope: parsedScope.scope,
+            }),
           };
           const sortNote = sortLimitationNote(sort_by, sort_direction);
           if (sortNote) noData.sort_note = sortNote;
@@ -518,7 +574,7 @@ export function registerAdvancedAnalyticsTools(server: McpServer, svc: ServerSer
           return jsonResult(noData);
         }
 
-        const mapped = mapRows(collected, dimensionList);
+        const mapped = mapRows(collected, dimensionList, positionReturned);
         sortRows(mapped, sort_by, sort_direction);
 
         const result: Record<string, unknown> = {
@@ -528,6 +584,7 @@ export function registerAdvancedAnalyticsTools(server: McpServer, svc: ServerSer
           dimensions: dimensionList,
           filters_applied: activeFilters,
           filter_lists_applied: activeFilterLists,
+          ...annotations,
           pagination: {
             start_row: start_row,
             row_count: mapped.length,
@@ -559,11 +616,11 @@ export function registerAdvancedAnalyticsTools(server: McpServer, svc: ServerSer
         'Period 2 is the baseline; deltas are Period 1 relative to Period 2, percentages use Period 2 as ' +
         'the baseline (null when the baseline is zero). For a current-vs-previous comparison, pass the ' +
         'current period as Period 1 and the previous period as Period 2. ' +
-        'search_type webMultimodal cannot group by query; brandedClassification cannot be combined with a query filter.',
+        'search_type webMultimodal cannot group by query; brandedClassification cannot be combined with a query filter. ' +
+        'Optional scope=generativeAi returns aggregate generative AI clicks, impressions, and CTR for web, webMultimodal, or discover. ' +
+        'Average position is omitted for generativeAi, discover, and googleNews. AI Overviews and AI Mode are not separate fields.',
       inputSchema: z.object({
-        site_url: z.string().describe(
-          'Exact GSC property URL from list_properties (e.g. "https://example.com/" or "sc-domain:example.com").',
-        ),
+        site_url: z.string().describe(LISTED_SITE_URL_HINT),
         period1_start: z.string().describe('Start date for period 1 / the analyzed period (YYYY-MM-DD).'),
         period1_end: z.string().describe('End date for period 1 / the analyzed period (YYYY-MM-DD).'),
         period2_start: z.string().describe('Start date for period 2 / the baseline period (YYYY-MM-DD).'),
@@ -573,12 +630,14 @@ export function registerAdvancedAnalyticsTools(server: McpServer, svc: ServerSer
           'webMultimodal cannot group by query.',
         ),
         search_type: z.string().default('web').describe(
-          'Search type: web, image, video, news, discover, googleNews, or webMultimodal (case-insensitive, default web).',
+          'Search type: web, image, video, news, discover, googleNews, or webMultimodal (case-insensitive, default web). ' +
+          'scope generativeAi is supported for web, webMultimodal, and discover only.',
         ),
+        scope: z.string().nullish().describe(SEARCH_SCOPE_DESCRIPTION),
         limit: z.number().int().min(1).max(1000).default(10).describe('Number of top results to compare (default 10).'),
       }),
     },
-    async ({ site_url, period1_start, period1_end, period2_start, period2_end, dimensions, search_type = 'web', limit }) => {
+    async ({ site_url, period1_start, period1_end, period2_start, period2_end, dimensions, search_type = 'web', scope, limit }) => {
       try {
         for (const [label, d] of [
           ['period1_start', period1_start],
@@ -607,6 +666,8 @@ export function registerAdvancedAnalyticsTools(server: McpServer, svc: ServerSer
         }
         const parsedType = resolveSearchType(search_type);
         if (!parsedType.ok) return jsonError({ error: parsedType.error });
+        const parsedScope = resolveSearchScope(scope, parsedType.type);
+        if (!parsedScope.ok) return jsonError({ error: parsedScope.error });
         const combo = crossFieldError({
           searchType: parsedType.type,
           dimensions: dimensionList,
@@ -615,30 +676,33 @@ export function registerAdvancedAnalyticsTools(server: McpServer, svc: ServerSer
         if (combo) return jsonError({ error: combo });
 
         const dataState = dataStateToWire(svc.config.dataState);
+        const positionReturned = !positionOmitted(parsedType.type, parsedScope.scope);
         const [period1Resp, period2Resp] = await Promise.all([
-          querySearchAnalytics(svc, site_url, {
+          querySearchAnalytics(svc, site_url, queryBody({
             startDate: period1_start,
             endDate: period1_end,
             dimensions: dimensionList,
             type: parsedType.type,
             rowLimit: 1000, // fetch generously so items can be matched across periods
             dataState,
-          }),
-          querySearchAnalytics(svc, site_url, {
+          }, parsedScope.scope)),
+          querySearchAnalytics(svc, site_url, queryBody({
             startDate: period2_start,
             endDate: period2_end,
             dimensions: dimensionList,
             type: parsedType.type,
             rowLimit: 1000,
             dataState,
-          }),
+          }, parsedScope.scope)),
         ]);
 
         const period1Rows = period1Resp.rows ?? [];
         const period2Rows = period2Resp.rows ?? [];
+        const annotations = {
+          ...scopeAnnotation(parsedScope.scope),
+          ...positionAnnotation(parsedType.type, parsedScope.scope),
+        };
         if (period1Rows.length === 0 && period2Rows.length === 0) {
-          const notes = [`No data found for either period for ${site_url}.`];
-          if (usesBrandedClassification(dimensionList, [])) notes.push(BRANDED_EMPTY_NOTE);
           const empty: Record<string, unknown> = {
             site_url,
             period1: { start: period1_start, end: period1_end },
@@ -648,7 +712,12 @@ export function registerAdvancedAnalyticsTools(server: McpServer, svc: ServerSer
             total_items: 0,
             showing: 0,
             comparison: [],
-            note: notes.join(' '),
+            ...annotations,
+            note: analyticsResultNotes({
+              base: `No data found for either period for ${site_url}.`,
+              branded: usesBrandedClassification(dimensionList, []),
+              scope: parsedScope.scope,
+            }),
           };
           applyAnalyticsExtras(empty, period1Resp, {
             metadata: 'metadata_period1',
@@ -674,7 +743,9 @@ export function registerAdvancedAnalyticsTools(server: McpServer, svc: ServerSer
           impDiff: number;
         }
         const allKeys = new Set<string>([...period1Data.keys(), ...period2Data.keys()]);
-        const emptyRow: SearchAnalyticsRow = { clicks: 0, impressions: 0, ctr: 0, position: 0 };
+        const emptyRow: SearchAnalyticsRow = positionReturned
+          ? { clicks: 0, impressions: 0, ctr: 0, position: 0 }
+          : { clicks: 0, impressions: 0, ctr: 0 };
         const comparison: ComparisonEntry[] = [];
         for (const key of allKeys) {
           const p1 = period1Data.get(key) ?? emptyRow;
@@ -714,9 +785,7 @@ export function registerAdvancedAnalyticsTools(server: McpServer, svc: ServerSer
             p1_ctr: Number((p1.ctr ?? 0).toFixed(4)),
             p2_ctr: Number((p2.ctr ?? 0).toFixed(4)),
             ctr_diff: Number(((p1.ctr ?? 0) - (p2.ctr ?? 0)).toFixed(4)),
-            p1_position: Number((p1.position ?? 0).toFixed(1)),
-            p2_position: Number((p2.position ?? 0).toFixed(1)),
-            position_diff: Number(((p2.position ?? 0) - (p1.position ?? 0)).toFixed(1)),
+            ...comparisonPosition(p1, p2, positionReturned),
           };
         });
 
@@ -729,6 +798,7 @@ export function registerAdvancedAnalyticsTools(server: McpServer, svc: ServerSer
           total_items: comparison.length,
           showing: serialisable.length,
           comparison: serialisable,
+          ...annotations,
         };
         // Per-period incompleteness markers are kept separate (review P2-6).
         applyAnalyticsExtras(result, period1Resp, {
@@ -754,11 +824,11 @@ export function registerAdvancedAnalyticsTools(server: McpServer, svc: ServerSer
       description:
         'Get search analytics data for a specific page, broken down by query. ' +
         'Dates are computed in Pacific Time. This tool always uses the web search type and the query ' +
-        'dimension, so it cannot return webMultimodal (Lens / Circle to Search / image-upload) rows.',
+        'dimension, so it cannot return webMultimodal (Lens / Circle to Search / image-upload) rows. ' +
+        'It does not accept scope: query-level generative AI breakdowns are not included in the API. ' +
+        'Use get_search_analytics or get_advanced_search_analytics with scope=generativeAi and a non-query dimension for aggregate generative AI clicks, impressions, and CTR.',
       inputSchema: z.object({
-        site_url: z.string().describe(
-          'Exact GSC property URL from list_properties (e.g. "https://example.com/" or "sc-domain:example.com").',
-        ),
+        site_url: z.string().describe(LISTED_SITE_URL_HINT),
         page_url: z.string().describe('The specific page URL to analyze.'),
         days: z.number().int().min(1).max(5000).default(28)
           .describe('Number of days to look back (default 28, covering exactly 28 days inclusive).'),
@@ -786,7 +856,7 @@ export function registerAdvancedAnalyticsTools(server: McpServer, svc: ServerSer
         });
 
         const rows = resp.rows ?? [];
-        const mapped = mapRows(rows, ['query']);
+        const mapped = mapRows(rows, ['query'], true);
         const totalClicks = mapped.reduce((sum, r) => sum + (r.clicks as number), 0);
         const totalImpressions = mapped.reduce((sum, r) => sum + (r.impressions as number), 0);
 
