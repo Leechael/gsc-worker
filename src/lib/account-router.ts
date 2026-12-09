@@ -11,16 +11,41 @@
 
 import { AmbiguousPropertyError, resolveSiteUrl, sameProperty, type ResolveSiteUrlResult } from './site-url.js';
 
+/** Optional sites.list / sites.get platformProperty. Strings are passed through. */
+export interface PlatformPropertyFields {
+  platform?: string;
+  handle?: string;
+}
+
 export interface SiteEntry {
   siteUrl?: string;
   permissionLevel?: string;
+  platformProperty?: PlatformPropertyFields;
+}
+
+export interface ListedSite {
+  siteUrl: string;
+  permissionLevel: string;
+  platformProperty?: PlatformPropertyFields;
 }
 
 export interface AccountSites {
   account: string;
   /** null when sites.list failed for this account. */
-  sites: { siteUrl: string; permissionLevel: string }[] | null;
+  sites: ListedSite[] | null;
   error: string | null;
+}
+
+/** Keep platform and handle only when Google sent a non-empty string. */
+export function mapPlatformProperty(raw: PlatformPropertyFields | null | undefined): PlatformPropertyFields | undefined {
+  if (raw == null || typeof raw !== 'object') return undefined;
+  const platform = typeof raw.platform === 'string' && raw.platform !== '' ? raw.platform : undefined;
+  const handle = typeof raw.handle === 'string' && raw.handle !== '' ? raw.handle : undefined;
+  if (platform === undefined && handle === undefined) return undefined;
+  const out: PlatformPropertyFields = {};
+  if (platform !== undefined) out.platform = platform;
+  if (handle !== undefined) out.handle = handle;
+  return out;
 }
 
 /** Higher is better. Unknown levels rank lowest. */
@@ -114,8 +139,15 @@ export class PropertyRouter {
             return {
               account,
               sites: entries
-                .filter((e): e is { siteUrl: string; permissionLevel?: string } => typeof e.siteUrl === 'string')
-                .map((e) => ({ siteUrl: e.siteUrl, permissionLevel: e.permissionLevel ?? 'unknown' })),
+                .filter((e): e is SiteEntry & { siteUrl: string } => typeof e.siteUrl === 'string')
+                .map((e) => {
+                  const platformProperty = mapPlatformProperty(e.platformProperty);
+                  return {
+                    siteUrl: e.siteUrl,
+                    permissionLevel: e.permissionLevel ?? 'unknown',
+                    ...(platformProperty ? { platformProperty } : {}),
+                  };
+                }),
               error: null,
             };
           } catch (e) {

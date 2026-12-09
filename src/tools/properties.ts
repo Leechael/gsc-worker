@@ -2,17 +2,19 @@ import type { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import type { ServerServices } from '../mcp/context.js';
 import { GscApiError } from '../lib/gsc-client.js';
-import { PERMISSION_RANK, sameProperty } from '../lib/account-router.js';
+import { PERMISSION_RANK, mapPlatformProperty, sameProperty, type PlatformPropertyFields } from '../lib/account-router.js';
+import { LISTED_SITE_URL_HINT, parseSiteUrl } from '../lib/site-url.js';
 import { errorText, errorResult, jsonResult, textResult, tierGateMessage, accountCannotWriteResult } from './helpers.js';
 import { toolAnnotations } from '../mcp/tool-annotations.js';
 import { GSC_TOOLS } from './tool-tiers.js';
 
 interface SiteListResponse {
-  siteEntry?: { siteUrl?: string; permissionLevel?: string }[];
+  siteEntry?: { siteUrl?: string; permissionLevel?: string; platformProperty?: PlatformPropertyFields }[];
 }
 
 interface SiteDetailsResponse {
   permissionLevel?: string;
+  platformProperty?: PlatformPropertyFields;
   siteVerificationInfo?: {
     verificationState?: string;
     verifiedUser?: string;
@@ -91,15 +93,43 @@ async function chooseAccount(
   return { ok: false, error: `Error: Google account '${requested}' is not connected. Connected accounts: ${ids.join(', ') || 'none'}.` };
 }
 
+/** The API does not support adding or deleting platform properties. */
+function platformMutationError(siteUrl: string, action: 'add' | 'remove'): string | null {
+  if (parseSiteUrl(siteUrl).form !== 'creator-profile') return null;
+  const verb = action === 'add' ? 'added' : 'removed';
+  return (
+    `Platform properties cannot be ${verb} through the Search Console API. ` +
+    'site_url values starting with sc-creator-profile: are returned by list_properties and can be queried like other properties.'
+  );
+}
+
+function propertyRecord(
+  siteUrl: string,
+  permissionLevel: string,
+  platformProperty: PlatformPropertyFields | null | undefined,
+): Record<string, unknown> {
+  const platform = mapPlatformProperty(platformProperty);
+  return {
+    site_url: siteUrl,
+    permission_level: permissionLevel,
+    ...(platform ? { platform_property: platform } : {}),
+  };
+}
+
 /** list_properties across several accounts: one entry per property, best permission first. */
 async function mergedProperties(svc: ServerServices): Promise<Record<string, unknown>> {
   const byAccount = await svc.gsc.sitesByAccount({ fresh: true });
-  const merged = new Map<string, { account: string; permission_level: string }[]>();
+  const merged = new Map<string, { account: string; permission_level: string; platform_property?: PlatformPropertyFields }[]>();
   for (const a of byAccount) {
     for (const site of a.sites ?? []) {
       const key = [...merged.keys()].find((k) => sameProperty(k, site.siteUrl)) ?? site.siteUrl;
       const list = merged.get(key) ?? [];
-      list.push({ account: a.account, permission_level: site.permissionLevel });
+      const platform = mapPlatformProperty(site.platformProperty);
+      list.push({
+        account: a.account,
+        permission_level: site.permissionLevel,
+        ...(platform ? { platform_property: platform } : {}),
+      });
       merged.set(key, list);
     }
   }
@@ -109,7 +139,13 @@ async function mergedProperties(svc: ServerServices): Promise<Record<string, unk
   }
   const properties = [...merged].map(([siteUrl, access]) => {
     access.sort((x, y) => (PERMISSION_RANK[y.permission_level] ?? 0) - (PERMISSION_RANK[x.permission_level] ?? 0));
-    return { site_url: siteUrl, permission_level: access[0]!.permission_level, accounts: access };
+    const platform = access.find((entry) => entry.platform_property)?.platform_property;
+    return {
+      site_url: siteUrl,
+      permission_level: access[0]!.permission_level,
+      ...(platform ? { platform_property: platform } : {}),
+      accounts: access.map(({ account, permission_level }) => ({ account, permission_level })),
+    };
   });
   return {
     count: properties.length,
@@ -129,7 +165,9 @@ export function registerPropertiesTools(server: McpServer, svc: ServerServices):
       annotations: toolAnnotations(GSC_TOOLS, 'list_properties'),
       title: 'List GSC properties',
       description:
-        'List all Google Search Console (GSC) properties and sites the account has access to. ' +
+        'List all Google Search Console properties the account can access, including website, domain, and platform properties. ' +
+        'Platform properties use a site_url starting with sc-creator-profile: and include platform_property (platform, and handle when Google sends it). ' +
+        'YouTube, Instagram, TikTok, and X are the supported platforms. The API does not support adding or deleting platform properties. ' +
         'With several connected Google accounts, properties are merged and each lists the accounts that can access it. ' +
         'Always call this first to get the exact site_url needed for other tools.',
       inputSchema: z.object({}),
@@ -144,10 +182,11 @@ export function registerPropertiesTools(server: McpServer, svc: ServerServices):
         }
         return jsonResult({
           count: sites.length,
-          properties: sites.map((s) => ({
-            site_url: s.siteUrl ?? 'Unknown',
-            permission_level: s.permissionLevel ?? 'Unknown',
-          })),
+          properties: sites.map((s) => propertyRecord(
+            s.siteUrl ?? 'Unknown',
+            s.permissionLevel ?? 'Unknown',
+            s.platformProperty,
+          )),
         });
       } catch (e) {
         return errorResult(errorText('retrieving properties', e));
@@ -163,10 +202,11 @@ export function registerPropertiesTools(server: McpServer, svc: ServerServices):
       description:
         'Add a site to your Search Console properties. ' +
         'site_url must be an exact match e.g. https://example.com, or https://www.example.com, ' +
-        'or https://subdomain.example.com/path/, for domain properties use format: sc-domain:example.com.',
+        'or https://subdomain.example.com/path/, for domain properties use format: sc-domain:example.com. ' +
+        'Platform properties (site_url starting with sc-creator-profile:) cannot be added through the API.',
       inputSchema: z.object({
         site_url: z.string().describe(
-          'The URL of the site to add (must be exact match e.g. https://example.com, or https://www.example.com, or https://subdomain.example.com/path/, for domain properties use format: sc-domain:example.com)',
+          'The URL of the site to add (must be exact match e.g. https://example.com, or https://www.example.com, or https://subdomain.example.com/path/, for domain properties use format: sc-domain:example.com). Platform properties cannot be added.',
         ),
         account: z.string().nullish().describe(
           'Google account (email) to add the site to. Required when several Google accounts are connected; ' +
@@ -181,6 +221,8 @@ export function registerPropertiesTools(server: McpServer, svc: ServerServices):
       if (!chosen.ok) return errorResult(chosen.error);
       const gate = await accountCannotWriteResult(svc, 'add_site', site_url, chosen.account ?? null);
       if (gate) return gate;
+      const unsupported = platformMutationError(site_url, 'add');
+      if (unsupported) return errorResult(unsupported);
       try {
         // sites.add is a PUT and returns an empty body on success (review P1-3).
         await svc.gsc.request<void>(
@@ -205,10 +247,11 @@ export function registerPropertiesTools(server: McpServer, svc: ServerServices):
       description:
         'Remove a site from your Search Console properties. ' +
         'site_url must be an exact match e.g. https://example.com, or https://www.example.com, ' +
-        'or https://subdomain.example.com/path/, for domain properties use format: sc-domain:example.com.',
+        'or https://subdomain.example.com/path/, for domain properties use format: sc-domain:example.com. ' +
+        'Platform properties (site_url starting with sc-creator-profile:) cannot be deleted through the API.',
       inputSchema: z.object({
         site_url: z.string().describe(
-          'The URL of the site to remove (must be exact match e.g. https://example.com, or https://www.example.com, or https://subdomain.example.com/path/, for domain properties use format: sc-domain:example.com)',
+          'The URL of the site to remove (must be exact match e.g. https://example.com, or https://www.example.com, or https://subdomain.example.com/path/, for domain properties use format: sc-domain:example.com). Platform properties cannot be deleted.',
         ),
       }),
     },
@@ -217,6 +260,8 @@ export function registerPropertiesTools(server: McpServer, svc: ServerServices):
       if (dest !== null) return errorResult(dest);
       const gate = await accountCannotWriteResult(svc, 'delete_site', site_url, null);
       if (gate) return gate;
+      const unsupported = platformMutationError(site_url, 'remove');
+      if (unsupported) return errorResult(unsupported);
       try {
         await svc.gsc.request<unknown>(`/webmasters/v3/sites/${encodeURIComponent(site_url)}`, {
           method: 'DELETE',
@@ -238,10 +283,10 @@ export function registerPropertiesTools(server: McpServer, svc: ServerServices):
       title: 'Get GSC property details',
       description:
         'Get detailed information about a specific Search Console property ' +
-        '(permission level, verification state, ownership).',
+        '(permission level, verification state, ownership, and platform_property when the property is a YouTube, Instagram, TikTok, or X platform property).',
       inputSchema: z.object({
         site_url: z.string().describe(
-          'Exact GSC property URL from list_properties (e.g. "https://example.com/" or "sc-domain:example.com"). Domain properties cover all subdomains — use the domain property as site_url and filter by page to analyze a specific subdomain.',
+          `${LISTED_SITE_URL_HINT} Domain properties cover all subdomains — use the domain property as site_url and filter by page to analyze a specific subdomain.`,
         ),
       }),
     },
@@ -250,10 +295,7 @@ export function registerPropertiesTools(server: McpServer, svc: ServerServices):
         const siteInfo = await svc.gsc.request<SiteDetailsResponse>(
           `/webmasters/v3/sites/${encodeURIComponent(site_url)}`,
         );
-        const result: Record<string, unknown> = {
-          site_url,
-          permission_level: siteInfo.permissionLevel ?? 'Unknown',
-        };
+        const result = propertyRecord(site_url, siteInfo.permissionLevel ?? 'Unknown', siteInfo.platformProperty);
         if (siteInfo.siteVerificationInfo !== undefined) {
           const verifyInfo = siteInfo.siteVerificationInfo;
           result.verification = {

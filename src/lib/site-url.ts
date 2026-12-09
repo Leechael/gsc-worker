@@ -15,12 +15,18 @@
  *    The first property any account lists wins.
  * 3. Otherwise do not guess. If other properties share the host, the caller
  *    gets those candidates; if none do, the input is not found.
+ *
+ * Platform properties (`sc-creator-profile:`) are their own form. The prefix
+ * is case-insensitive. The remainder is kept exactly: it is not a host, and
+ * it is not rewritten with URL-prefix rules. It matches only the same
+ * remainder, and the listed spelling is what Search Analytics should receive.
  */
 
 export type SiteUrlForm =
   | { form: 'domain'; raw: string; host: string }
   | { form: 'url-prefix'; raw: string; scheme: 'http' | 'https'; host: string; path: string }
   | { form: 'bare'; raw: string; host: string }
+  | { form: 'creator-profile'; raw: string; profile: string }
   | { form: 'unknown'; raw: string };
 
 export type ResolveSiteUrlResult =
@@ -46,6 +52,12 @@ export class AmbiguousPropertyError extends Error {
 }
 
 const DOMAIN_PREFIX = 'sc-domain:';
+const CREATOR_PROFILE_PREFIX = 'sc-creator-profile:';
+
+/** Hint for tool arguments that take a property URL from sites.list. */
+export const LISTED_SITE_URL_HINT =
+  'Exact GSC property URL from list_properties (e.g. "https://example.com/", "sc-domain:example.com", ' +
+  'or "sc-creator-profile:tiktok.com/user/xyz"). Pass a platform-property site_url through unchanged.';
 
 /** Parse a caller-supplied site URL (bare domains stay bare). */
 export function parseSiteUrl(input: string): SiteUrlForm {
@@ -56,6 +68,12 @@ export function parseSiteUrl(input: string): SiteUrlForm {
     const host = normalizeHost(raw.slice(DOMAIN_PREFIX.length).replace(/\/+$/, ''));
     if (host === '' || host.includes('/')) return { form: 'unknown', raw };
     return { form: 'domain', raw, host };
+  }
+
+  if (raw.toLowerCase().startsWith(CREATOR_PROFILE_PREFIX)) {
+    const profile = raw.slice(CREATOR_PROFILE_PREFIX.length);
+    if (profile.trim() === '') return { form: 'unknown', raw };
+    return { form: 'creator-profile', raw, profile };
   }
 
   if (/^https?:\/\//i.test(raw)) {
@@ -170,6 +188,7 @@ function normalizeHost(host: string): string {
 function identityKey(parsed: SiteUrlForm): string | null {
   if (parsed.form === 'domain') return `domain\t${parsed.host}`;
   if (parsed.form === 'url-prefix') return `url\t${parsed.scheme}\t${parsed.host}\t${parsed.path}`;
+  if (parsed.form === 'creator-profile') return `creator\t${parsed.profile}`;
   return null;
 }
 

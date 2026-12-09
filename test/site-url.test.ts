@@ -96,6 +96,43 @@ test('sameProperty ignores host case and URL-prefix trailing slashes, not path c
   assert.equal(sameProperty('sc-domain:example.com', 'https://example.com/'), false);
 });
 
+test('sc-creator-profile site URLs stay exact and are not rewritten as hosts', () => {
+  const listed = 'sc-creator-profile:tiktok.com/user/xyz';
+  assert.deepEqual(parseSiteUrl(listed), {
+    form: 'creator-profile',
+    raw: listed,
+    profile: 'tiktok.com/user/xyz',
+  });
+  assert.equal(parseSiteUrl('sc-creator-profile:').form, 'unknown');
+  assert.equal(parseSiteUrl('sc-creator-profile:   ').form, 'unknown');
+
+  assert.deepEqual(resolveSiteUrl(listed, [listed, 'https://tiktok.com/']), {
+    status: 'resolved',
+    siteUrl: listed,
+  });
+  assert.deepEqual(resolveSiteUrl('SC-CREATOR-PROFILE:tiktok.com/user/xyz', [listed]), {
+    status: 'resolved',
+    siteUrl: listed,
+  });
+  assert.deepEqual(resolveSiteUrl('sc-creator-profile:tiktok.com/user/other', [listed]), { status: 'not_found' });
+  assert.deepEqual(resolveSiteUrl('sc-creator-profile:TikTok.com/user/xyz', [listed]), { status: 'not_found' });
+  assert.deepEqual(resolveSiteUrl('https://tiktok.com/user/xyz/', [listed]), { status: 'not_found' });
+
+  assert.equal(sameProperty('SC-CREATOR-PROFILE:tiktok.com/user/xyz', listed), true);
+  assert.equal(sameProperty(listed, 'https://tiktok.com/'), false);
+  assert.equal(sameProperty(listed, 'sc-creator-profile:tiktok.com/user/xyz/'), false);
+
+  const rewritten = rewriteRequestSiteUrl(
+    `/webmasters/v3/sites/${encodeURIComponent('SC-CREATOR-PROFILE:tiktok.com/user/xyz')}/searchAnalytics/query`,
+    {},
+    listed,
+  );
+  assert.equal(
+    rewritten.path,
+    `/webmasters/v3/sites/${encodeURIComponent(listed)}/searchAnalytics/query`,
+  );
+});
+
 test('rewriteRequestSiteUrl replaces the sites path segment and inspection body', () => {
   const path = rewriteRequestSiteUrl(
     `/webmasters/v3/sites/${encodeURIComponent('example.com')}/searchAnalytics/query`,
