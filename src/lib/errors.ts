@@ -7,7 +7,8 @@ export function siteNotFoundError(siteUrl: string): string {
     '1. Run list_properties to see the exact site URLs in your account.\n' +
     '2. Domain properties use the format sc-domain:example.com (no protocol).\n' +
     '3. URL-prefix properties must match exactly, including protocol and trailing slash (e.g. https://example.com/).\n' +
-    '4. You must have at least "Restricted" access to the property.'
+    '4. Platform properties use the exact sc-creator-profile:... spelling from list_properties.\n' +
+    '5. You must have at least "Restricted" access to the property.'
   );
 }
 

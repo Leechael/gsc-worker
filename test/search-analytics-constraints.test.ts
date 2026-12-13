@@ -15,7 +15,10 @@ import {
   dimensionFilterGroupsPayload,
   parseDimensionList,
   parseFilterLists,
+  positionOmitted,
+  resolveSearchScope,
   resolveSearchType,
+  searchMetricFields,
   validateOrdinaryFilter,
 } from '../src/lib/search-analytics-constraints.js';
 
@@ -182,4 +185,60 @@ test('dimensionFilterGroupsPayload uses camelCase filterLists and omits empty ar
     groupType: 'AND',
     filterLists: [{ dimension: 'device', expressions: ['MOBILE', 'TABLET'] }],
   }]);
+});
+
+test('resolveSearchScope accepts overall and generativeAi and only limits search type', () => {
+  const omitted = resolveSearchScope(undefined, 'web');
+  assert.deepEqual(omitted, { ok: true, scope: undefined });
+  assert.deepEqual(resolveSearchScope(null, 'image'), { ok: true, scope: undefined });
+  assert.deepEqual(resolveSearchScope('  ', 'news'), { ok: true, scope: undefined });
+
+  const overall = resolveSearchScope('OVERALL', 'image');
+  assert.equal(overall.ok, true);
+  if (overall.ok) assert.equal(overall.scope, 'overall');
+
+  for (const raw of ['generativeAi', 'GENERATIVE_AI', 'generative_ai', 'GenerativeAI']) {
+    for (const type of ['web', 'webMultimodal', 'discover']) {
+      const parsed = resolveSearchScope(raw, type);
+      assert.equal(parsed.ok, true, `${raw} + ${type}`);
+      if (parsed.ok) assert.equal(parsed.scope, 'generativeAi');
+    }
+  }
+
+  for (const type of ['image', 'video', 'news', 'googleNews']) {
+    const parsed = resolveSearchScope('generativeAi', type);
+    assert.equal(parsed.ok, false, type);
+    if (!parsed.ok) assert.match(parsed.error, /web, webMultimodal, or discover/);
+  }
+
+  const bad = resolveSearchScope('SCOPE_UNSPECIFIED', 'web');
+  assert.equal(bad.ok, false);
+
+  // Query grouping is not a documented request error for generativeAi.
+  assert.equal(crossFieldError({
+    searchType: 'web',
+    dimensions: ['query'],
+    filters: [{ dimension: 'query', operator: 'contains', expression: 'shoes' }],
+  }), null);
+});
+
+test('position is omitted for discover, googleNews, and generativeAi, and is not invented', () => {
+  assert.equal(positionOmitted('discover', undefined), true);
+  assert.equal(positionOmitted('googleNews', 'overall'), true);
+  assert.equal(positionOmitted('web', 'generativeAi'), true);
+  assert.equal(positionOmitted('webMultimodal', 'generativeAi'), true);
+  assert.equal(positionOmitted('web', undefined), false);
+  assert.equal(positionOmitted('web', 'overall'), false);
+  assert.equal(positionOmitted('image', undefined), false);
+
+  const omitted = searchMetricFields({ clicks: 1, impressions: 4, ctr: 0.25 }, { positionReturned: false });
+  assert.equal('position' in omitted, false);
+  assert.equal(omitted.clicks, 1);
+  assert.equal(omitted.ctr, 0.25);
+
+  const passed = searchMetricFields({ clicks: 1, impressions: 4, ctr: 0.25, position: 3.26 }, { positionReturned: false });
+  assert.equal(passed.position, 3.3);
+
+  const filled = searchMetricFields({ clicks: 1, impressions: 2, ctr: 0.5 }, { positionReturned: true });
+  assert.equal(filled.position, 0);
 });

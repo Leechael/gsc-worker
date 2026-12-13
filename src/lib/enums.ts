@@ -1,6 +1,6 @@
 /**
  * GSC API enums, centralized and aligned with the discovery document
- * (last checked against revision 20261118). `npm run discovery-check`
+ * (last checked against revision 20261208). `npm run discovery-check`
  * compares these lists with the live document and exits non-zero on drift;
  * it is a manual check, not wired into CI.
  */
@@ -16,6 +16,13 @@ export const SEARCH_TYPES = [
   'webMultimodal',
 ] as const;
 export type SearchType = (typeof SEARCH_TYPES)[number];
+
+/**
+ * searchAnalytics `scope` values. JSON uses these camelCase names.
+ * Discovery also lists SCOPE_UNSPECIFIED, which is not a real choice and is not sent.
+ */
+export const SEARCH_SCOPES = ['overall', 'generativeAi'] as const;
+export type SearchScope = (typeof SEARCH_SCOPES)[number];
 
 /** searchAnalytics `dimensions` values (plan §1.5-2). */
 export const DIMENSIONS = [

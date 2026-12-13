@@ -11,6 +11,7 @@ function doc(): DiscoveryDocument {
       SearchAnalyticsQueryRequest: {
         properties: {
           type: { enum: ['WEB', 'IMAGE', 'VIDEO', 'NEWS', 'DISCOVER', 'GOOGLE_NEWS', 'WEB_MULTIMODAL'] },
+          scope: { enum: ['SCOPE_UNSPECIFIED', 'OVERALL', 'GENERATIVE_AI'] },
           dimensions: { items: { enum: ['DATE', 'QUERY', 'PAGE', 'COUNTRY', 'DEVICE', 'SEARCH_APPEARANCE', 'HOUR', 'BRANDED_CLASSIFICATION'] } },
           dataState: { enum: ['DATA_STATE_UNSPECIFIED', 'FINAL', 'ALL', 'HOURLY_ALL'] },
           aggregationType: { enum: ['AUTO', 'BY_PROPERTY', 'BY_PAGE', 'BY_NEWS_SHOWCASE_PANEL'] },
@@ -33,6 +34,7 @@ test('toWireEnum maps camelCase to the API form', () => {
   assert.equal(toWireEnum('web'), 'WEB');
   assert.equal(toWireEnum('webMultimodal'), 'WEB_MULTIMODAL');
   assert.equal(toWireEnum('brandedClassification'), 'BRANDED_CLASSIFICATION');
+  assert.equal(toWireEnum('generativeAi'), 'GENERATIVE_AI');
 });
 
 test('matching document reports no drift', () => {

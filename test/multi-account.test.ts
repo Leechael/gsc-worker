@@ -131,7 +131,11 @@ test('authorizing the legacy account again replaces the legacy record', async ()
 
 // ---------- per-account tokens and routing ----------
 
-interface Site { siteUrl: string; permissionLevel: string }
+interface Site {
+  siteUrl: string;
+  permissionLevel: string;
+  platformProperty?: { platform?: string; handle?: string };
+}
 
 /**
  * Token endpoint mints `at-<refresh token>`; the GSC API answers per access
@@ -424,6 +428,49 @@ function toolsOf(server: McpServer) {
   })._registeredTools;
 }
 
+test('a platform property keeps its listed siteUrl and platformProperty across accounts', async () => {
+  const profile = 'sc-creator-profile:tiktok.com/user/xyz';
+  const { svc, gsc, calls } = await harness({
+    sites: {
+      'at-rt-ada': [{
+        siteUrl: profile,
+        permissionLevel: 'siteOwner',
+        platformProperty: { platform: 'tiktok', handle: '@xyz' },
+      }],
+      'at-rt-bob': [{ siteUrl: profile, permissionLevel: 'siteRestrictedUser' }],
+    },
+  });
+  const server = new McpServer({ name: 't', version: '0' });
+  registerPropertiesTools(server, svc);
+  const res = await toolsOf(server).list_properties!.executor({}, {});
+  assert.notEqual(res.isError, true, res.content[0]!.text);
+  const body = JSON.parse(res.content[0]!.text) as {
+    properties: {
+      site_url: string;
+      permission_level: string;
+      platform_property?: { platform?: string; handle?: string };
+      accounts: { account: string; permission_level: string }[];
+    }[];
+  };
+  const property = body.properties.find((p) => p.site_url === profile)!;
+  assert.equal(property.permission_level, 'siteOwner');
+  assert.deepEqual(property.platform_property, { platform: 'tiktok', handle: '@xyz' });
+  assert.deepEqual(property.accounts, [
+    { account: 'ada@example.com', permission_level: 'siteOwner' },
+    { account: 'bob@example.com', permission_level: 'siteRestrictedUser' },
+  ]);
+
+  calls.length = 0;
+  await gsc.request(queryPath('SC-CREATOR-PROFILE:tiktok.com/user/xyz'), {
+    method: 'POST',
+    body: { type: 'web', scope: 'generativeAi' },
+  });
+  const query = calls.find((c) => c.path.endsWith('/searchAnalytics/query'));
+  assert.equal(query?.path, `/webmasters/v3/sites/${profile}/searchAnalytics/query`);
+  assert.equal(query?.token, 'at-rt-ada');
+  assert.deepEqual(query?.body, { type: 'web', scope: 'generativeAi' });
+});
+
 test('list_properties merges all accounts and names the accounts per property', async () => {
   const shared = 'sc-domain:example.com';
   const { svc } = await harness({
@@ -475,6 +522,34 @@ test('add_site with several accounts requires an explicit account', async () => 
   const ok = await tools.add_site!.executor({ site_url: 'https://new.example/', account: 'Bob@Example.com' }, {});
   assert.notEqual(ok.isError, true, ok.content[0]!.text);
   assert.deepEqual(calls.map((c) => [c.method, c.token]), [['PUT', 'at-rt-bob']]);
+});
+
+test('add_site and delete_site refuse platform properties before account choice or scope checks', async () => {
+  const { svc, calls } = await harness({ sites: {} });
+  const destructiveReadonly = {
+    ...svc,
+    config: {
+      ...svc.config,
+      scopeTier: 'destructive' as const,
+    },
+  };
+  const server = new McpServer({ name: 't', version: '0' });
+  registerPropertiesTools(server, destructiveReadonly);
+  const tools = toolsOf(server);
+
+  const siteUrl = 'sc-creator-profile:tiktok.com/user/xyz';
+
+  const addRes = await tools.add_site!.executor({ site_url: siteUrl }, {});
+  assert.equal(addRes.isError, true);
+  assert.match(addRes.content[0]!.text, /Platform properties cannot be added through the Search Console API/);
+  assert.doesNotMatch(addRes.content[0]!.text, /account|scope|webmasters(?!\.readonly)/i);
+
+  const deleteRes = await tools.delete_site!.executor({ site_url: siteUrl }, {});
+  assert.equal(deleteRes.isError, true);
+  assert.match(deleteRes.content[0]!.text, /Platform properties cannot be removed through the Search Console API/);
+  assert.doesNotMatch(deleteRes.content[0]!.text, /account|scope|webmasters(?!\.readonly)/i);
+
+  assert.equal(calls.length, 0);
 });
 
 // ---------- admin routes ----------

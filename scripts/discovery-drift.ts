@@ -9,6 +9,7 @@ import {
   DIMENSIONS,
   FILTER_DIMENSIONS,
   FILTER_OPERATORS,
+  SEARCH_SCOPES,
   SEARCH_TYPES,
 } from '../src/lib/enums.js';
 
@@ -34,6 +35,7 @@ interface EnumCheck {
 
 const CHECKS: readonly EnumCheck[] = [
   { label: 'SEARCH_TYPES', schema: 'SearchAnalyticsQueryRequest', property: 'type', local: SEARCH_TYPES },
+  { label: 'SEARCH_SCOPES', schema: 'SearchAnalyticsQueryRequest', property: 'scope', local: SEARCH_SCOPES },
   { label: 'DIMENSIONS', schema: 'SearchAnalyticsQueryRequest', property: 'dimensions', local: DIMENSIONS },
   { label: 'DATA_STATES', schema: 'SearchAnalyticsQueryRequest', property: 'dataState', local: DATA_STATES },
   { label: 'AGGREGATION_TYPES', schema: 'SearchAnalyticsQueryRequest', property: 'aggregationType', local: AGGREGATION_TYPES },
@@ -42,7 +44,7 @@ const CHECKS: readonly EnumCheck[] = [
 ];
 
 /** Placeholder values that are not real choices and are not mirrored locally. */
-const IGNORED_REMOTE = new Set(['DATA_STATE_UNSPECIFIED']);
+const IGNORED_REMOTE = new Set(['DATA_STATE_UNSPECIFIED', 'SCOPE_UNSPECIFIED']);
 
 /** camelCase local value -> the API's SCREAMING_SNAKE form ("googleNews" -> "GOOGLE_NEWS"). */
 export function toWireEnum(value: string): string {
