@@ -217,12 +217,12 @@ export function registerPropertiesTools(server: McpServer, svc: ServerServices):
     async ({ site_url, account }) => {
       const dest = tierGateMessage(svc.config.scopeTier, 'add_site', 'destructive');
       if (dest !== null) return errorResult(dest);
+      const unsupported = platformMutationError(site_url, 'add');
+      if (unsupported) return errorResult(unsupported);
       const chosen = await chooseAccount(svc, account ?? null);
       if (!chosen.ok) return errorResult(chosen.error);
       const gate = await accountCannotWriteResult(svc, 'add_site', site_url, chosen.account ?? null);
       if (gate) return gate;
-      const unsupported = platformMutationError(site_url, 'add');
-      if (unsupported) return errorResult(unsupported);
       try {
         // sites.add is a PUT and returns an empty body on success (review P1-3).
         await svc.gsc.request<void>(
@@ -258,10 +258,10 @@ export function registerPropertiesTools(server: McpServer, svc: ServerServices):
     async ({ site_url }) => {
       const dest = tierGateMessage(svc.config.scopeTier, 'delete_site', 'destructive');
       if (dest !== null) return errorResult(dest);
-      const gate = await accountCannotWriteResult(svc, 'delete_site', site_url, null);
-      if (gate) return gate;
       const unsupported = platformMutationError(site_url, 'remove');
       if (unsupported) return errorResult(unsupported);
+      const gate = await accountCannotWriteResult(svc, 'delete_site', site_url, null);
+      if (gate) return gate;
       try {
         await svc.gsc.request<unknown>(`/webmasters/v3/sites/${encodeURIComponent(site_url)}`, {
           method: 'DELETE',

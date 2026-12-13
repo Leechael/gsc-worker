@@ -51,6 +51,11 @@ export const GENERATIVE_AI_EMPTY_NOTE =
   'scope=generativeAi returns clicks, impressions, and CTR only. Query-level breakdowns are not included, ' +
   'and AI Overviews and AI Mode are not separate fields. Data is available from 2026-05-18.';
 
+export const GENERATIVE_AI_QUERY_EMPTY_NOTE =
+  'Query-level breakdowns are not included for scope=generativeAi, so grouping or filtering by query returns no rows ' +
+  'even when the property has generative AI impressions. Retry with a non-query dimension such as page, date, country, or device. ' +
+  'scope=generativeAi returns clicks, impressions, and CTR only, AI Overviews and AI Mode are not separate fields, and data is available from 2026-05-18.';
+
 /** Search types that accept scope=generativeAi. The API reference lists only these three. */
 const GENERATIVE_AI_SEARCH_TYPES = new Set<string>(['web', 'webMultimodal', 'discover']);
 
@@ -106,11 +111,14 @@ export function analyticsResultNotes(input: {
   base?: string;
   branded?: boolean;
   scope?: SearchScope | undefined;
+  usesQuery?: boolean;
 }): string | undefined {
   const notes: string[] = [];
   if (input.base) notes.push(input.base);
   if (input.branded) notes.push(BRANDED_EMPTY_NOTE);
-  if (input.scope === 'generativeAi') notes.push(GENERATIVE_AI_EMPTY_NOTE);
+  if (input.scope === 'generativeAi') {
+    notes.push(input.usesQuery ? GENERATIVE_AI_QUERY_EMPTY_NOTE : GENERATIVE_AI_EMPTY_NOTE);
+  }
   return notes.length > 0 ? notes.join(' ') : undefined;
 }
 

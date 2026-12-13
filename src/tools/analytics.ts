@@ -161,6 +161,7 @@ export function registerAnalyticsTools(server: McpServer, svc: ServerServices): 
               base: `No search analytics data found for ${site_url} in the selected period.`,
               branded: usesBrandedClassification(dimensionList, []),
               scope: parsedScope.scope,
+              usesQuery: dimensionList.includes('query'),
             }),
           });
         }

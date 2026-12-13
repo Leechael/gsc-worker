@@ -524,6 +524,34 @@ test('add_site with several accounts requires an explicit account', async () => 
   assert.deepEqual(calls.map((c) => [c.method, c.token]), [['PUT', 'at-rt-bob']]);
 });
 
+test('add_site and delete_site refuse platform properties before account choice or scope checks', async () => {
+  const { svc, calls } = await harness({ sites: {} });
+  const destructiveReadonly = {
+    ...svc,
+    config: {
+      ...svc.config,
+      scopeTier: 'destructive' as const,
+    },
+  };
+  const server = new McpServer({ name: 't', version: '0' });
+  registerPropertiesTools(server, destructiveReadonly);
+  const tools = toolsOf(server);
+
+  const siteUrl = 'sc-creator-profile:tiktok.com/user/xyz';
+
+  const addRes = await tools.add_site!.executor({ site_url: siteUrl }, {});
+  assert.equal(addRes.isError, true);
+  assert.match(addRes.content[0]!.text, /Platform properties cannot be added through the Search Console API/);
+  assert.doesNotMatch(addRes.content[0]!.text, /account|scope|webmasters(?!\.readonly)/i);
+
+  const deleteRes = await tools.delete_site!.executor({ site_url: siteUrl }, {});
+  assert.equal(deleteRes.isError, true);
+  assert.match(deleteRes.content[0]!.text, /Platform properties cannot be removed through the Search Console API/);
+  assert.doesNotMatch(deleteRes.content[0]!.text, /account|scope|webmasters(?!\.readonly)/i);
+
+  assert.equal(calls.length, 0);
+});
+
 // ---------- admin routes ----------
 
 const HOST = 'gsc.example.com';

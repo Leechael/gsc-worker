@@ -152,8 +152,29 @@ test('query grouping with generativeAi is forwarded, and an empty result explain
   assert.deepEqual(calls[0]!.body!.dimensions, ['query']);
   const body = parseJson(result);
   assert.equal(body.row_count, 0);
-  assert.match(String(body.note), /no generative AI impressions/);
+  assert.match(String(body.note), /Query-level breakdowns are not included/);
+  assert.match(String(body.note), /page, date, country, or device/);
+  assert.doesNotMatch(String(body.note), /No rows means this property had no generative AI impressions/);
   assert.equal(body.position_note, POSITION_OMITTED_NOTE);
+});
+
+test('non-query grouping with generativeAi and empty result still includes GENERATIVE_AI_EMPTY_NOTE', async () => {
+  const calls: Call[] = [];
+  const svc = harness(() => ({ rows: [] }), calls);
+  const server = new McpServer({ name: 't', version: '0' });
+  registerAnalyticsTools(server, svc);
+  const result = await toolsOf(server).get_search_analytics!.executor({
+    site_url: 'sc-domain:example.com',
+    days: 28,
+    dimensions: 'page',
+    search_type: 'web',
+    scope: 'generativeAi',
+    row_limit: 10,
+  }, {});
+  assert.notEqual(result.isError, true, result.content[0]!.text);
+  const body = parseJson(result);
+  assert.equal(body.row_count, 0);
+  assert.match(String(body.note), /no generative AI impressions/);
 });
 
 test('discover and googleNews omit position; sort_by position is rejected', async () => {

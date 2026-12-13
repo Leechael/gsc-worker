@@ -78,6 +78,9 @@ function schemaAllowsNull(prop: { type?: string | string[]; anyOf?: { type?: str
 // ---------- explicit null on optional arguments ----------
 
 const NULLABLE_FIELDS: Record<string, string[]> = {
+  get_search_analytics: ['scope'],
+  get_performance_overview: ['scope'],
+  compare_search_periods: ['scope'],
   get_advanced_search_analytics: [
     'start_date', 'end_date', 'max_rows', 'filter_dimension', 'filter_expression', 'filters', 'filter_lists', 'data_state',
     'dimensions', 'search_type', 'scope', 'row_limit', 'start_row', 'sort_by', 'sort_direction', 'filter_operator',
@@ -97,7 +100,15 @@ test('optional tool arguments advertise and accept explicit null', () => {
     };
     const base = name === 'manage_sitemaps'
       ? { site_url: 'https://example.com/', action: 'list' }
-      : { site_url: 'https://example.com/' };
+      : name === 'compare_search_periods'
+        ? {
+            site_url: 'https://example.com/',
+            period1_start: '2026-10-01',
+            period1_end: '2026-10-07',
+            period2_start: '2026-09-24',
+            period2_end: '2026-09-30',
+          }
+        : { site_url: 'https://example.com/' };
     for (const field of fields) {
       const prop = json.properties[field];
       assert.ok(prop, `${name}.${field} is in the input schema`);

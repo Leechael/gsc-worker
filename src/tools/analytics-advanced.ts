@@ -321,7 +321,8 @@ export function registerAdvancedAnalyticsTools(server: McpServer, svc: ServerSer
           .describe(
             'Dimensions to group by, comma-separated: date, query, page, country, device, searchAppearance, hour, brandedClassification. ' +
               'hour requires data_state="hourly_all" and a date range of at most 10 days. ' +
-              'webMultimodal cannot group by query. brandedClassification cannot be combined with a query filter.',
+              'webMultimodal cannot group by query. brandedClassification cannot be combined with a query filter. ' +
+              'Query-level breakdowns are not included when scope is generativeAi, so grouping by query may return no rows.',
           ),
         search_type: nullMeansDefault(z.string(), 'web').describe(
           'Type of search results: web, image, video, news, discover, googleNews, or webMultimodal (case-insensitive, default web). ' +
@@ -566,6 +567,7 @@ export function registerAdvancedAnalyticsTools(server: McpServer, svc: ServerSer
               base: `No search analytics data found for ${site_url} with the specified parameters.`,
               branded: usesBrandedClassification(dimensionList, activeFilters),
               scope: parsedScope.scope,
+              usesQuery: dimensionList.includes('query') || activeFilters.some((f) => f.dimension === 'query'),
             }),
           };
           const sortNote = sortLimitationNote(sort_by, sort_direction);
@@ -627,7 +629,8 @@ export function registerAdvancedAnalyticsTools(server: McpServer, svc: ServerSer
         period2_end: z.string().describe('End date for period 2 / the baseline period (YYYY-MM-DD).'),
         dimensions: z.string().default('query').describe(
           'Dimensions to group by, comma-separated (default: query). Includes brandedClassification. ' +
-          'webMultimodal cannot group by query.',
+          'webMultimodal cannot group by query. ' +
+          'Query-level breakdowns are not included when scope is generativeAi, so grouping by query may return no rows.',
         ),
         search_type: z.string().default('web').describe(
           'Search type: web, image, video, news, discover, googleNews, or webMultimodal (case-insensitive, default web). ' +
@@ -717,6 +720,7 @@ export function registerAdvancedAnalyticsTools(server: McpServer, svc: ServerSer
               base: `No data found for either period for ${site_url}.`,
               branded: usesBrandedClassification(dimensionList, []),
               scope: parsedScope.scope,
+              usesQuery: dimensionList.includes('query'),
             }),
           };
           applyAnalyticsExtras(empty, period1Resp, {
