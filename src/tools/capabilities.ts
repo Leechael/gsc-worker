@@ -15,8 +15,9 @@ GENERATIVE AI AND PLATFORM PROPERTIES:
   discover. Data starts 2026-05-18. Omit scope, or pass overall, for overall
   performance including generative AI.
 - Average position is not returned when scope is generativeAi, or when search_type
-  is discover or googleNews. Query-level breakdowns are not included for generative
-  AI. AI Overviews and AI Mode are not separate API fields.
+  is discover or googleNews. Query grouping and query filters are rejected for
+  generative AI; dimensions defaults to query, so pass page, date, country, or
+  device. AI Overviews and AI Mode are not separate API fields.
 - search_type=webMultimodal is Google Lens, Circle to Search on Android, and
   image uploads in Google Search. It is not AI Overview or AI Mode.
 - Do NOT infer AI Overview versus AI Mode from searchAppearance or position.

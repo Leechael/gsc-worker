@@ -1,5 +1,6 @@
 /**
  * searchanalytics.query scope: passthrough, the documented type limit,
+ * local rejection of query grouping/filters with generativeAi,
  * and omitted position for generativeAi / discover / googleNews.
  */
 import { test } from 'node:test';
@@ -127,7 +128,7 @@ test('generativeAi with an unsupported type is rejected before the API call', as
   assert.equal(calls.length, 0);
 });
 
-test('query grouping with generativeAi is forwarded, and an empty result explains why', async () => {
+test('query grouping with generativeAi is rejected before the API call', async () => {
   const calls: Call[] = [];
   const svc = harness(() => ({ rows: [] }), calls);
   const server = new McpServer({ name: 't', version: '0' });
@@ -145,17 +146,70 @@ test('query grouping with generativeAi is forwarded, and an empty result explain
     sort_direction: 'descending',
     filter_operator: 'contains',
   }, {});
-  assert.notEqual(result.isError, true, result.content[0]!.text);
-  assert.equal(calls.length, 1);
-  assert.equal(calls[0]!.body!.scope, 'generativeAi');
-  assert.equal(calls[0]!.body!.type, 'discover');
-  assert.deepEqual(calls[0]!.body!.dimensions, ['query']);
-  const body = parseJson(result);
-  assert.equal(body.row_count, 0);
-  assert.match(String(body.note), /Query-level breakdowns are not included/);
-  assert.match(String(body.note), /page, date, country, or device/);
-  assert.doesNotMatch(String(body.note), /No rows means this property had no generative AI impressions/);
-  assert.equal(body.position_note, POSITION_OMITTED_NOTE);
+  assert.equal(result.isError, true);
+  assert.match(result.content[0]!.text, /cannot group by the query dimension/);
+  assert.match(result.content[0]!.text, /page, date, country, or device/);
+  assert.equal(calls.length, 0);
+});
+
+test('omitted or default query dimensions with generativeAi are rejected with guidance', async () => {
+  const calls: Call[] = [];
+  const svc = harness(() => ({ rows: [] }), calls);
+  const analytics = new McpServer({ name: 't', version: '0' });
+  registerAnalyticsTools(analytics, svc);
+  const omitted = await toolsOf(analytics).get_search_analytics!.executor({
+    site_url: 'sc-domain:example.com',
+    days: 7,
+    dimensions: 'query',
+    search_type: 'web',
+    scope: 'generativeAi',
+    row_limit: 10,
+  }, {});
+  assert.equal(omitted.isError, true);
+  assert.match(omitted.content[0]!.text, /dimensions defaults to query when omitted/);
+  assert.equal(calls.length, 0);
+
+  const compared = new McpServer({ name: 't', version: '0' });
+  registerAdvancedAnalyticsTools(compared, svc);
+  const compareResult = await toolsOf(compared).compare_search_periods!.executor({
+    site_url: 'sc-domain:example.com',
+    period1_start: '2026-06-01',
+    period1_end: '2026-06-07',
+    period2_start: '2026-05-01',
+    period2_end: '2026-05-07',
+    dimensions: 'query',
+    search_type: 'web',
+    scope: 'generativeAi',
+    limit: 5,
+  }, {});
+  assert.equal(compareResult.isError, true);
+  assert.match(compareResult.content[0]!.text, /cannot group by the query dimension/);
+  assert.equal(calls.length, 0);
+});
+
+test('query filters with generativeAi are rejected before the API call', async () => {
+  const calls: Call[] = [];
+  const svc = harness(() => ({ rows: [] }), calls);
+  const server = new McpServer({ name: 't', version: '0' });
+  registerAdvancedAnalyticsTools(server, svc);
+  const result = await toolsOf(server).get_advanced_search_analytics!.executor({
+    site_url: 'sc-domain:example.com',
+    start_date: '2026-06-01',
+    end_date: '2026-06-07',
+    dimensions: 'page',
+    search_type: 'web',
+    scope: 'generativeAi',
+    row_limit: 10,
+    start_row: 0,
+    sort_by: 'clicks',
+    sort_direction: 'descending',
+    filter_operator: 'contains',
+    filter_dimension: 'query',
+    filter_expression: 'shoes',
+  }, {});
+  assert.equal(result.isError, true);
+  assert.match(result.content[0]!.text, /cannot filter by query/);
+  assert.equal(calls.length, 0);
 });
 
 test('non-query grouping with generativeAi and empty result still includes GENERATIVE_AI_EMPTY_NOTE', async () => {
