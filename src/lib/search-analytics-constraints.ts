@@ -5,6 +5,7 @@
  * sent to Google.
  */
 import {
+  AGGREGATION_TYPES,
   BRANDED_CLASSIFICATION_VALUES,
   DIMENSIONS,
   FILTER_DIMENSIONS,
@@ -13,6 +14,7 @@ import {
   FILTER_OPERATORS,
   SEARCH_SCOPES,
   SEARCH_TYPES,
+  type AggregationType,
   type Dimension,
   type FilterOperator,
   type SearchScope,
@@ -40,8 +42,20 @@ export const SEARCH_SCOPE_DESCRIPTION =
   'Performance scope. Omit it, or pass "overall", for overall performance including generative AI. ' +
   '"generativeAi" returns clicks, impressions, and CTR from generative AI features only. ' +
   'Supported when search_type is web, webMultimodal, or discover. Data starts 2026-05-18. ' +
-  'Average position is not returned, and query-level breakdowns are not included. ' +
+  'Average position is not returned. Query grouping and query filters are rejected; ' +
+  'use a non-query dimension such as page, date, country, or device. ' +
+  'dimensions defaults to query when omitted, so pass a non-query dimension with generativeAi. ' +
   'AI Overviews and AI Mode are not separate fields. No rows means there were no generative AI impressions.';
+
+/** Tool argument text for the optional searchanalytics.query `aggregationType` field. */
+export const AGGREGATION_TYPE_DESCRIPTION =
+  'How results are aggregated: auto (default when omitted), byProperty, byPage, or byNewsShowcasePanel. ' +
+  'Case-insensitive; discovery names such as BY_PROPERTY and BY_NEWS_SHOWCASE_PANEL are accepted. ' +
+  'If you group or filter by page, byProperty is invalid — use auto or byPage. ' +
+  'byProperty is not supported when search_type is discover or googleNews. ' +
+  'byNewsShowcasePanel must be used with a NEWS_SHOWCASE searchAppearance filter and search_type discover or googleNews; ' +
+  'it cannot be combined with grouping or filtering by page, or with another searchAppearance filter. ' +
+  'The response still includes response_aggregation_type.';
 
 export const POSITION_OMITTED_NOTE =
   'Average position is not returned when search_type is discover or googleNews, or when scope is generativeAi.';
@@ -51,10 +65,13 @@ export const GENERATIVE_AI_EMPTY_NOTE =
   'scope=generativeAi returns clicks, impressions, and CTR only. Query-level breakdowns are not included, ' +
   'and AI Overviews and AI Mode are not separate fields. Data is available from 2026-05-18.';
 
-export const GENERATIVE_AI_QUERY_EMPTY_NOTE =
-  'Query-level breakdowns are not included for scope=generativeAi, so grouping or filtering by query returns no rows ' +
-  'even when the property has generative AI impressions. Retry with a non-query dimension such as page, date, country, or device. ' +
-  'scope=generativeAi returns clicks, impressions, and CTR only, AI Overviews and AI Mode are not separate fields, and data is available from 2026-05-18.';
+export const GENERATIVE_AI_QUERY_DIMENSION_ERROR =
+  'scope generativeAi cannot group by the query dimension. Google rejects that request. ' +
+  'dimensions defaults to query when omitted, so pass a non-query dimension such as page, date, country, or device.';
+
+export const GENERATIVE_AI_QUERY_FILTER_ERROR =
+  'scope generativeAi cannot filter by query. Google rejects that request. ' +
+  'Filter by page, country, or device instead, and group by a non-query dimension such as page, date, country, or device.';
 
 /** Search types that accept scope=generativeAi. The API reference lists only these three. */
 const GENERATIVE_AI_SEARCH_TYPES = new Set<string>(['web', 'webMultimodal', 'discover']);
@@ -68,10 +85,9 @@ export function positionOmitted(searchType: string, scope: SearchScope | undefin
  * (the API default is overall). GENERATIVE_AI and generative_ai are accepted
  * as aliases of the JSON value generativeAi. SCOPE_UNSPECIFIED is not sent.
  *
- * The only documented combination error is generativeAi with a search type
- * other than web, webMultimodal, or discover. Dimensions are not restricted
- * here: query-level breakdowns are absent from the response, not rejected
- * as an invalid request.
+ * generativeAi is limited to search_type web, webMultimodal, or discover.
+ * Query grouping and query filters with generativeAi are rejected later in
+ * crossFieldError, because Google answers those requests with HTTP 400.
  */
 export function resolveSearchScope(
   raw: string | null | undefined,
@@ -95,6 +111,35 @@ export function resolveSearchScope(
   return { ok: true, scope };
 }
 
+/**
+ * Resolve a caller-supplied aggregation type. Omitted and blank mean "do not
+ * send aggregationType" (the API default is auto). AUTO, BY_PROPERTY, BY_PAGE,
+ * and BY_NEWS_SHOWCASE_PANEL are accepted as aliases of the JSON camelCase
+ * values, matching how scope accepts GENERATIVE_AI.
+ */
+export function resolveAggregationType(
+  raw: string | null | undefined,
+): { ok: true; aggregationType: AggregationType | undefined } | { ok: false; error: string } {
+  if (raw == null || raw.trim() === '') return { ok: true, aggregationType: undefined };
+  const token = raw.trim().toLowerCase().replace(/_/g, '');
+  const aggregationType = AGGREGATION_TYPES.find((value) => value.toLowerCase() === token);
+  if (aggregationType === undefined) {
+    return { ok: false, error: `Invalid aggregation_type '${raw}'. Allowed: ${AGGREGATION_TYPES.join(', ')}.` };
+  }
+  return { ok: true, aggregationType };
+}
+
+/** Attach optional scope and aggregationType using the same camelCase JSON names as type. */
+export function searchAnalyticsRequestFields(
+  body: Record<string, unknown>,
+  fields: { scope?: SearchScope | undefined; aggregationType?: AggregationType | undefined },
+): Record<string, unknown> {
+  const out = { ...body };
+  if (fields.scope !== undefined) out.scope = fields.scope;
+  if (fields.aggregationType !== undefined) out.aggregationType = fields.aggregationType;
+  return out;
+}
+
 export function scopeAnnotation(scope: SearchScope | undefined): { scope?: SearchScope } {
   return scope === undefined ? {} : { scope };
 }
@@ -111,14 +156,11 @@ export function analyticsResultNotes(input: {
   base?: string;
   branded?: boolean;
   scope?: SearchScope | undefined;
-  usesQuery?: boolean;
 }): string | undefined {
   const notes: string[] = [];
   if (input.base) notes.push(input.base);
   if (input.branded) notes.push(BRANDED_EMPTY_NOTE);
-  if (input.scope === 'generativeAi') {
-    notes.push(input.usesQuery ? GENERATIVE_AI_QUERY_EMPTY_NOTE : GENERATIVE_AI_EMPTY_NOTE);
-  }
+  if (input.scope === 'generativeAi') notes.push(GENERATIVE_AI_EMPTY_NOTE);
   return notes.length > 0 ? notes.join(' ') : undefined;
 }
 
@@ -265,10 +307,12 @@ export function usesBrandedClassification(
  * Eligibility of brandedClassification for a property is not checked here.
  */
 export function crossFieldError(input: {
-  searchType?: string;
+  searchType?: string | undefined;
+  scope?: SearchScope | undefined;
+  aggregationType?: AggregationType | undefined;
   dimensions: readonly string[];
   filters: readonly DimensionFilter[];
-  filterLists?: readonly FilterList[];
+  filterLists?: readonly FilterList[] | undefined;
 }): string | null {
   const filters = input.filters;
   const filterLists = input.filterLists ?? [];
@@ -286,6 +330,28 @@ export function crossFieldError(input: {
       return (
         'search_type webMultimodal cannot filter by query: text queries are not available for ' +
         'Google Lens, Circle to Search, and image-upload traffic.'
+      );
+    }
+  }
+
+  if (input.scope === 'generativeAi') {
+    if (input.dimensions.includes('query')) return GENERATIVE_AI_QUERY_DIMENSION_ERROR;
+    if (queryFilter) return GENERATIVE_AI_QUERY_FILTER_ERROR;
+  }
+
+  if (input.aggregationType === 'byProperty') {
+    const pageGroup = input.dimensions.includes('page');
+    const pageFilter = filters.some((f) => f.dimension === 'page');
+    if (pageGroup || pageFilter) {
+      return (
+        'aggregation_type byProperty cannot be combined with grouping or filtering by page. ' +
+        'Use auto or byPage, or remove the page dimension or page filter.'
+      );
+    }
+    if (input.searchType === 'discover' || input.searchType === 'googleNews') {
+      return (
+        `aggregation_type byProperty is not supported when search_type is ${input.searchType}. ` +
+        'Use auto or byPage.'
       );
     }
   }

@@ -78,12 +78,13 @@ function schemaAllowsNull(prop: { type?: string | string[]; anyOf?: { type?: str
 // ---------- explicit null on optional arguments ----------
 
 const NULLABLE_FIELDS: Record<string, string[]> = {
-  get_search_analytics: ['scope'],
-  get_performance_overview: ['scope'],
-  compare_search_periods: ['scope'],
+  get_search_analytics: ['scope', 'aggregation_type'],
+  get_performance_overview: ['scope', 'aggregation_type'],
+  compare_search_periods: ['scope', 'aggregation_type'],
+  get_search_by_page_query: ['aggregation_type'],
   get_advanced_search_analytics: [
     'start_date', 'end_date', 'max_rows', 'filter_dimension', 'filter_expression', 'filters', 'filter_lists', 'data_state',
-    'dimensions', 'search_type', 'scope', 'row_limit', 'start_row', 'sort_by', 'sort_direction', 'filter_operator',
+    'dimensions', 'search_type', 'scope', 'aggregation_type', 'row_limit', 'start_row', 'sort_by', 'sort_direction', 'filter_operator',
   ],
   list_sitemaps_enhanced: ['sitemap_index'],
   manage_sitemaps: ['sitemap_url', 'sitemap_index'],
@@ -108,7 +109,9 @@ test('optional tool arguments advertise and accept explicit null', () => {
             period2_start: '2026-09-24',
             period2_end: '2026-09-30',
           }
-        : { site_url: 'https://example.com/' };
+        : name === 'get_search_by_page_query'
+          ? { site_url: 'https://example.com/', page_url: 'https://example.com/a' }
+          : { site_url: 'https://example.com/' };
     for (const field of fields) {
       const prop = json.properties[field];
       assert.ok(prop, `${name}.${field} is in the input schema`);

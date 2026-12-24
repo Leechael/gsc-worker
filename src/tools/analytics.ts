@@ -3,15 +3,18 @@ import { z } from 'zod';
 import type { ServerServices } from '../mcp/context.js';
 import { lastNDays } from '../lib/dates.js';
 import {
+  AGGREGATION_TYPE_DESCRIPTION,
   SEARCH_SCOPE_DESCRIPTION,
   analyticsResultNotes,
   crossFieldError,
   parseDimensionList,
   positionAnnotation,
   positionOmitted,
+  resolveAggregationType,
   resolveSearchScope,
   resolveSearchType,
   scopeAnnotation,
+  searchAnalyticsRequestFields,
   searchMetricFields,
   usesBrandedClassification,
 } from '../lib/search-analytics-constraints.js';
@@ -75,7 +78,9 @@ export function registerAnalyticsTools(server: McpServer, svc: ServerServices): 
         'Get search analytics data (clicks, impressions, CTR, and position when the API returns it) for a specific property. ' +
         'Dates are computed in Pacific Time. Optional scope=generativeAi returns aggregate generative AI clicks, impressions, and CTR ' +
         'for search_type web, webMultimodal, or discover (data from 2026-05-18). Average position is omitted for generativeAi, discover, and googleNews. ' +
-        'Query-level generative AI breakdowns are not included. AI Overviews and AI Mode are not separate API fields. ' +
+        'scope=generativeAi cannot group or filter by query; dimensions defaults to query, so pass page, date, country, or device. ' +
+        'Optional aggregation_type is auto, byProperty, byPage, or byNewsShowcasePanel. ' +
+        'AI Overviews and AI Mode are not separate API fields. ' +
         'search_type webMultimodal is Lens / Circle to Search / image uploads, not AI Overview or AI Mode.',
       inputSchema: z.object({
         site_url: z.string().describe(LISTED_SITE_URL_HINT),
@@ -85,7 +90,7 @@ export function registerAnalyticsTools(server: McpServer, svc: ServerServices): 
           'Dimensions to group by, comma-separated: query, page, device, country, date, searchAppearance, brandedClassification ' +
           '(hour is only supported by get_advanced_search_analytics with data_state="hourly_all"). ' +
           'webMultimodal cannot group by query. brandedClassification cannot be combined with a query filter. ' +
-          'Query-level breakdowns are not included when scope is generativeAi, so grouping by query may return no rows.',
+          'scope generativeAi cannot group by query. dimensions defaults to query, so with generativeAi pass page, date, country, or device.',
         ),
         search_type: z.string().default('web').describe(
           'Search type: web, image, video, news, discover, googleNews, or webMultimodal (case-insensitive, default web). ' +
@@ -93,12 +98,13 @@ export function registerAnalyticsTools(server: McpServer, svc: ServerServices): 
           'scope generativeAi is supported for web, webMultimodal, and discover only.',
         ),
         scope: z.string().nullish().describe(SEARCH_SCOPE_DESCRIPTION),
+        aggregation_type: z.string().nullish().describe(AGGREGATION_TYPE_DESCRIPTION),
         row_limit: z.number().int().min(1).max(ROW_LIMIT_MAX).default(20).describe(
           `Number of rows to return (default 20, max ${ROW_LIMIT_MAX} in this tool).`,
         ),
       }),
     },
-    async ({ site_url, days, dimensions, search_type = 'web', scope, row_limit }) => {
+    async ({ site_url, days, dimensions, search_type = 'web', scope, aggregation_type, row_limit }) => {
       try {
         const parsedDims = parseDimensionList(dimensions);
         if (!parsedDims.ok) return jsonError({ error: parsedDims.error });
@@ -117,8 +123,12 @@ export function registerAnalyticsTools(server: McpServer, svc: ServerServices): 
         if (!parsedType.ok) return jsonError({ error: parsedType.error });
         const parsedScope = resolveSearchScope(scope, parsedType.type);
         if (!parsedScope.ok) return jsonError({ error: parsedScope.error });
+        const parsedAggregation = resolveAggregationType(aggregation_type);
+        if (!parsedAggregation.ok) return jsonError({ error: parsedAggregation.error });
         const combo = crossFieldError({
           searchType: parsedType.type,
+          scope: parsedScope.scope,
+          aggregationType: parsedAggregation.aggregationType,
           dimensions: dimensionList,
           filters: [],
         });
@@ -126,15 +136,14 @@ export function registerAnalyticsTools(server: McpServer, svc: ServerServices): 
 
         const { start, end } = lastNDays(days);
         const positionReturned = !positionOmitted(parsedType.type, parsedScope.scope);
-        const body: Record<string, unknown> = {
+        const body = searchAnalyticsRequestFields({
           startDate: start,
           endDate: end,
           dimensions: dimensionList,
           type: parsedType.type,
           rowLimit: Math.min(Math.max(1, row_limit), ROW_LIMIT_MAX),
           dataState: svc.config.dataState === 'all' ? 'all' : 'final',
-        };
-        if (parsedScope.scope !== undefined) body.scope = parsedScope.scope;
+        }, { scope: parsedScope.scope, aggregationType: parsedAggregation.aggregationType });
 
         const data = await svc.gsc.request<SearchAnalyticsResponse>(
           `/webmasters/v3/sites/${encodeURIComponent(site_url)}/searchAnalytics/query`,
@@ -161,7 +170,6 @@ export function registerAnalyticsTools(server: McpServer, svc: ServerServices): 
               base: `No search analytics data found for ${site_url} in the selected period.`,
               branded: usesBrandedClassification(dimensionList, []),
               scope: parsedScope.scope,
-              usesQuery: dimensionList.includes('query'),
             }),
           });
         }

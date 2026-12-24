@@ -11,6 +11,7 @@ import {
 } from '../lib/enums.js';
 import { isValidISODate, lastNDays } from '../lib/dates.js';
 import {
+  AGGREGATION_TYPE_DESCRIPTION,
   SEARCH_SCOPE_DESCRIPTION,
   analyticsResultNotes,
   crossFieldError,
@@ -19,9 +20,11 @@ import {
   parseFilterLists,
   positionAnnotation,
   positionOmitted,
+  resolveAggregationType,
   resolveSearchScope,
   resolveSearchType,
   scopeAnnotation,
+  searchAnalyticsRequestFields,
   searchMetricFields,
   usesBrandedClassification,
   validateOrdinaryFilter,
@@ -29,7 +32,7 @@ import {
   type FilterList,
 } from '../lib/search-analytics-constraints.js';
 import { LISTED_SITE_URL_HINT } from '../lib/site-url.js';
-import type { SearchScope } from '../lib/enums.js';
+import type { AggregationType, SearchScope } from '../lib/enums.js';
 import { errorText, errorResult, jsonError, jsonResult } from './helpers.js';
 import { toolAnnotations } from '../mcp/tool-annotations.js';
 import { GSC_TOOLS } from './tool-tiers.js';
@@ -117,9 +120,12 @@ function comparisonPosition(
   return out;
 }
 
-function queryBody(body: Record<string, unknown>, scope: SearchScope | undefined): Record<string, unknown> {
-  if (scope === undefined) return body;
-  return { ...body, scope };
+function queryBody(
+  body: Record<string, unknown>,
+  scope: SearchScope | undefined,
+  aggregationType?: AggregationType,
+): Record<string, unknown> {
+  return searchAnalyticsRequestFields(body, { scope, aggregationType });
 }
 
 /** Inclusive day count between two YYYY-MM-DD dates (UTC math, DST-safe). */
@@ -220,7 +226,8 @@ export function registerAdvancedAnalyticsTools(server: McpServer, svc: ServerSer
         'Get a performance overview for a specific property: total clicks, impressions, CTR, and position when the API returns it, ' +
         'plus a daily trend. Dates are computed in Pacific Time. Optional scope is overall (default when omitted) or generativeAi. ' +
         'generativeAi returns aggregate generative AI clicks, impressions, and CTR for search_type web, webMultimodal, or discover (data from 2026-05-18). ' +
-        'Average position is omitted for generativeAi, discover, and googleNews. AI Overviews and AI Mode are not separate API fields. ' +
+        'Average position is omitted for generativeAi, discover, and googleNews. Optional aggregation_type is auto, byProperty, byPage, or byNewsShowcasePanel. ' +
+        'AI Overviews and AI Mode are not separate API fields. ' +
         'search_type webMultimodal is Lens / Circle to Search / image uploads, not AI Overview or AI Mode.',
       inputSchema: z.object({
         site_url: z.string().describe(LISTED_SITE_URL_HINT),
@@ -231,14 +238,25 @@ export function registerAdvancedAnalyticsTools(server: McpServer, svc: ServerSer
           'scope generativeAi is supported for web, webMultimodal, and discover only.',
         ),
         scope: z.string().nullish().describe(SEARCH_SCOPE_DESCRIPTION),
+        aggregation_type: z.string().nullish().describe(AGGREGATION_TYPE_DESCRIPTION),
       }),
     },
-    async ({ site_url, days, search_type = 'web', scope }) => {
+    async ({ site_url, days, search_type = 'web', scope, aggregation_type }) => {
       try {
         const parsedType = resolveSearchType(search_type);
         if (!parsedType.ok) return jsonError({ error: parsedType.error });
         const parsedScope = resolveSearchScope(scope, parsedType.type);
         if (!parsedScope.ok) return jsonError({ error: parsedScope.error });
+        const parsedAggregation = resolveAggregationType(aggregation_type);
+        if (!parsedAggregation.ok) return jsonError({ error: parsedAggregation.error });
+        const combo = crossFieldError({
+          searchType: parsedType.type,
+          scope: parsedScope.scope,
+          aggregationType: parsedAggregation.aggregationType,
+          dimensions: ['date'],
+          filters: [],
+        });
+        if (combo) return jsonError({ error: combo });
         const { start, end } = lastNDays(days);
         const dataState = dataStateToWire(svc.config.dataState);
         const positionReturned = !positionOmitted(parsedType.type, parsedScope.scope);
@@ -253,13 +271,13 @@ export function registerAdvancedAnalyticsTools(server: McpServer, svc: ServerSer
           ...shared,
           dimensions: [],
           rowLimit: 1,
-        }, parsedScope.scope));
+        }, parsedScope.scope, parsedAggregation.aggregationType));
 
         const trendResp = await querySearchAnalytics(svc, site_url, queryBody({
           ...shared,
           dimensions: ['date'],
           rowLimit: days,
-        }, parsedScope.scope));
+        }, parsedScope.scope, parsedAggregation.aggregationType));
 
         const totalsRow = totalResp.rows?.[0];
         const trendRows = [...(trendResp.rows ?? [])].sort((a, b) => (a.keys?.[0] ?? '').localeCompare(b.keys?.[0] ?? ''));
@@ -307,7 +325,9 @@ export function registerAdvancedAnalyticsTools(server: McpServer, svc: ServerSer
         'search_type webMultimodal is Google Lens, Circle to Search on Android, and image uploads — not AI Overview or AI Mode — and cannot group or filter by query. ' +
         'Optional scope=generativeAi returns aggregate generative AI clicks, impressions, and CTR when search_type is web, webMultimodal, or discover (data from 2026-05-18). ' +
         'Average position is omitted for generativeAi, discover, and googleNews, so sort_by position is rejected in those cases. ' +
-        'Query-level generative AI breakdowns are not included. AI Overviews and AI Mode are not separate fields. ' +
+        'scope=generativeAi cannot group or filter by query; dimensions defaults to query, so pass page, date, country, or device. ' +
+        'Optional aggregation_type is auto, byProperty, byPage, or byNewsShowcasePanel; byProperty cannot group or filter by page. ' +
+        'AI Overviews and AI Mode are not separate fields. ' +
         'brandedClassification groups or filters BRANDED vs NON_BRANDED (equals only); it cannot be combined with a query filter, data starts 2026-02-21, and empty rows do not mean zero traffic. ' +
         `filter_lists matches country or device against up to ${FILTER_LIST_MAX_EXPRESSIONS} exact values (implicit OR); that dimension cannot also appear in filters.`,
       inputSchema: z.object({
@@ -322,7 +342,7 @@ export function registerAdvancedAnalyticsTools(server: McpServer, svc: ServerSer
             'Dimensions to group by, comma-separated: date, query, page, country, device, searchAppearance, hour, brandedClassification. ' +
               'hour requires data_state="hourly_all" and a date range of at most 10 days. ' +
               'webMultimodal cannot group by query. brandedClassification cannot be combined with a query filter. ' +
-              'Query-level breakdowns are not included when scope is generativeAi, so grouping by query may return no rows.',
+              'scope generativeAi cannot group by query. dimensions defaults to query, so with generativeAi pass page, date, country, or device.',
           ),
         search_type: nullMeansDefault(z.string(), 'web').describe(
           'Type of search results: web, image, video, news, discover, googleNews, or webMultimodal (case-insensitive, default web). ' +
@@ -330,6 +350,7 @@ export function registerAdvancedAnalyticsTools(server: McpServer, svc: ServerSer
             'scope generativeAi is supported for web, webMultimodal, and discover only.',
         ),
         scope: z.string().nullish().describe(SEARCH_SCOPE_DESCRIPTION),
+        aggregation_type: z.string().nullish().describe(AGGREGATION_TYPE_DESCRIPTION),
         row_limit: nullMeansDefault(z.number().int().min(1).max(API_PAGE_MAX), 1000).describe(
           `Rows per API page (default 1000, max ${API_PAGE_MAX} per request).`,
         ),
@@ -383,6 +404,7 @@ export function registerAdvancedAnalyticsTools(server: McpServer, svc: ServerSer
       dimensions,
       search_type = 'web',
       scope,
+      aggregation_type,
       row_limit,
       max_rows,
       start_row,
@@ -421,6 +443,8 @@ export function registerAdvancedAnalyticsTools(server: McpServer, svc: ServerSer
         const resolvedType = parsedType.type;
         const parsedScope = resolveSearchScope(scope, resolvedType);
         if (!parsedScope.ok) return jsonError({ error: parsedScope.error });
+        const parsedAggregation = resolveAggregationType(aggregation_type);
+        if (!parsedAggregation.ok) return jsonError({ error: parsedAggregation.error });
         const positionReturned = !positionOmitted(resolvedType, parsedScope.scope);
         if (!positionReturned && sort_by === 'position') {
           return jsonError({
@@ -500,6 +524,8 @@ export function registerAdvancedAnalyticsTools(server: McpServer, svc: ServerSer
 
         const combo = crossFieldError({
           searchType: resolvedType,
+          scope: parsedScope.scope,
+          aggregationType: parsedAggregation.aggregationType,
           dimensions: dimensionList,
           filters: activeFilters,
           filterLists: activeFilterLists,
@@ -515,7 +541,7 @@ export function registerAdvancedAnalyticsTools(server: McpServer, svc: ServerSer
           type: resolvedType,
           dataState: dataStateToWire(resolvedDataState as DataStateParam),
           ...(filterGroups ? { dimensionFilterGroups: filterGroups } : {}),
-        }, parsedScope.scope);
+        }, parsedScope.scope, parsedAggregation.aggregationType);
 
         // Automatic pagination (plan §7-5): row_limit caps each API page,
         // max_rows caps the total collected. The cursor advances by actual
@@ -567,7 +593,6 @@ export function registerAdvancedAnalyticsTools(server: McpServer, svc: ServerSer
               base: `No search analytics data found for ${site_url} with the specified parameters.`,
               branded: usesBrandedClassification(dimensionList, activeFilters),
               scope: parsedScope.scope,
-              usesQuery: dimensionList.includes('query') || activeFilters.some((f) => f.dimension === 'query'),
             }),
           };
           const sortNote = sortLimitationNote(sort_by, sort_direction);
@@ -620,6 +645,8 @@ export function registerAdvancedAnalyticsTools(server: McpServer, svc: ServerSer
         'current period as Period 1 and the previous period as Period 2. ' +
         'search_type webMultimodal cannot group by query; brandedClassification cannot be combined with a query filter. ' +
         'Optional scope=generativeAi returns aggregate generative AI clicks, impressions, and CTR for web, webMultimodal, or discover. ' +
+        'scope=generativeAi cannot group by query; dimensions defaults to query, so pass page, date, country, or device. ' +
+        'Optional aggregation_type is auto, byProperty, byPage, or byNewsShowcasePanel. ' +
         'Average position is omitted for generativeAi, discover, and googleNews. AI Overviews and AI Mode are not separate fields.',
       inputSchema: z.object({
         site_url: z.string().describe(LISTED_SITE_URL_HINT),
@@ -630,17 +657,18 @@ export function registerAdvancedAnalyticsTools(server: McpServer, svc: ServerSer
         dimensions: z.string().default('query').describe(
           'Dimensions to group by, comma-separated (default: query). Includes brandedClassification. ' +
           'webMultimodal cannot group by query. ' +
-          'Query-level breakdowns are not included when scope is generativeAi, so grouping by query may return no rows.',
+          'scope generativeAi cannot group by query. dimensions defaults to query, so with generativeAi pass page, date, country, or device.',
         ),
         search_type: z.string().default('web').describe(
           'Search type: web, image, video, news, discover, googleNews, or webMultimodal (case-insensitive, default web). ' +
           'scope generativeAi is supported for web, webMultimodal, and discover only.',
         ),
         scope: z.string().nullish().describe(SEARCH_SCOPE_DESCRIPTION),
+        aggregation_type: z.string().nullish().describe(AGGREGATION_TYPE_DESCRIPTION),
         limit: z.number().int().min(1).max(1000).default(10).describe('Number of top results to compare (default 10).'),
       }),
     },
-    async ({ site_url, period1_start, period1_end, period2_start, period2_end, dimensions, search_type = 'web', scope, limit }) => {
+    async ({ site_url, period1_start, period1_end, period2_start, period2_end, dimensions, search_type = 'web', scope, aggregation_type, limit }) => {
       try {
         for (const [label, d] of [
           ['period1_start', period1_start],
@@ -671,8 +699,12 @@ export function registerAdvancedAnalyticsTools(server: McpServer, svc: ServerSer
         if (!parsedType.ok) return jsonError({ error: parsedType.error });
         const parsedScope = resolveSearchScope(scope, parsedType.type);
         if (!parsedScope.ok) return jsonError({ error: parsedScope.error });
+        const parsedAggregation = resolveAggregationType(aggregation_type);
+        if (!parsedAggregation.ok) return jsonError({ error: parsedAggregation.error });
         const combo = crossFieldError({
           searchType: parsedType.type,
+          scope: parsedScope.scope,
+          aggregationType: parsedAggregation.aggregationType,
           dimensions: dimensionList,
           filters: [],
         });
@@ -688,7 +720,7 @@ export function registerAdvancedAnalyticsTools(server: McpServer, svc: ServerSer
             type: parsedType.type,
             rowLimit: 1000, // fetch generously so items can be matched across periods
             dataState,
-          }, parsedScope.scope)),
+          }, parsedScope.scope, parsedAggregation.aggregationType)),
           querySearchAnalytics(svc, site_url, queryBody({
             startDate: period2_start,
             endDate: period2_end,
@@ -696,7 +728,7 @@ export function registerAdvancedAnalyticsTools(server: McpServer, svc: ServerSer
             type: parsedType.type,
             rowLimit: 1000,
             dataState,
-          }, parsedScope.scope)),
+          }, parsedScope.scope, parsedAggregation.aggregationType)),
         ]);
 
         const period1Rows = period1Resp.rows ?? [];
@@ -720,7 +752,6 @@ export function registerAdvancedAnalyticsTools(server: McpServer, svc: ServerSer
               base: `No data found for either period for ${site_url}.`,
               branded: usesBrandedClassification(dimensionList, []),
               scope: parsedScope.scope,
-              usesQuery: dimensionList.includes('query'),
             }),
           };
           applyAnalyticsExtras(empty, period1Resp, {
@@ -830,6 +861,7 @@ export function registerAdvancedAnalyticsTools(server: McpServer, svc: ServerSer
         'Dates are computed in Pacific Time. This tool always uses the web search type and the query ' +
         'dimension, so it cannot return webMultimodal (Lens / Circle to Search / image-upload) rows. ' +
         'It does not accept scope: query-level generative AI breakdowns are not included in the API. ' +
+        'Optional aggregation_type is auto, byPage, or byNewsShowcasePanel; byProperty is invalid because this tool filters by page. ' +
         'Use get_search_analytics or get_advanced_search_analytics with scope=generativeAi and a non-query dimension for aggregate generative AI clicks, impressions, and CTR.',
       inputSchema: z.object({
         site_url: z.string().describe(LISTED_SITE_URL_HINT),
@@ -840,24 +872,34 @@ export function registerAdvancedAnalyticsTools(server: McpServer, svc: ServerSer
           'Number of rows to return (default 20, max 500). For bulk exports beyond 500 rows, ' +
           'use get_advanced_search_analytics which supports pagination.',
         ),
+        aggregation_type: z.string().nullish().describe(AGGREGATION_TYPE_DESCRIPTION),
       }),
     },
-    async ({ site_url, page_url, days, row_limit }) => {
+    async ({ site_url, page_url, days, row_limit, aggregation_type }) => {
       try {
+        const parsedAggregation = resolveAggregationType(aggregation_type);
+        if (!parsedAggregation.ok) return jsonError({ error: parsedAggregation.error });
+        const pageFilter = { dimension: 'page', operator: 'equals', expression: page_url };
+        const combo = crossFieldError({
+          aggregationType: parsedAggregation.aggregationType,
+          dimensions: ['query'],
+          filters: [pageFilter],
+        });
+        if (combo) return jsonError({ error: combo });
         const { start, end } = lastNDays(days);
 
-        const resp = await querySearchAnalytics(svc, site_url, {
+        const resp = await querySearchAnalytics(svc, site_url, queryBody({
           startDate: start,
           endDate: end,
           dimensions: ['query'],
           dimensionFilterGroups: [{
             groupType: 'AND',
-            filters: [{ dimension: 'page', operator: 'equals', expression: page_url }],
+            filters: [pageFilter],
           }],
           rowLimit: Math.min(Math.max(1, row_limit), 500),
           // The API has no orderBy field — it always returns rows sorted by clicks descending.
           dataState: dataStateToWire(svc.config.dataState),
-        });
+        }, undefined, parsedAggregation.aggregationType));
 
         const rows = resp.rows ?? [];
         const mapped = mapRows(rows, ['query'], true);

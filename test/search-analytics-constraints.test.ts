@@ -16,8 +16,10 @@ import {
   parseDimensionList,
   parseFilterLists,
   positionOmitted,
+  resolveAggregationType,
   resolveSearchScope,
   resolveSearchType,
+  searchAnalyticsRequestFields,
   searchMetricFields,
   validateOrdinaryFilter,
 } from '../src/lib/search-analytics-constraints.js';
@@ -187,6 +189,43 @@ test('dimensionFilterGroupsPayload uses camelCase filterLists and omits empty ar
   }]);
 });
 
+test('resolveAggregationType accepts camelCase and discovery aliases and omits blanks', () => {
+  assert.deepEqual(resolveAggregationType(undefined), { ok: true, aggregationType: undefined });
+  assert.deepEqual(resolveAggregationType(null), { ok: true, aggregationType: undefined });
+  assert.deepEqual(resolveAggregationType('  '), { ok: true, aggregationType: undefined });
+
+  for (const [raw, expected] of [
+    ['auto', 'auto'],
+    ['AUTO', 'auto'],
+    ['byPage', 'byPage'],
+    ['BY_PAGE', 'byPage'],
+    ['by_page', 'byPage'],
+    ['byProperty', 'byProperty'],
+    ['BY_PROPERTY', 'byProperty'],
+    ['byNewsShowcasePanel', 'byNewsShowcasePanel'],
+    ['BY_NEWS_SHOWCASE_PANEL', 'byNewsShowcasePanel'],
+  ] as const) {
+    const parsed = resolveAggregationType(raw);
+    assert.equal(parsed.ok, true, raw);
+    if (parsed.ok) assert.equal(parsed.aggregationType, expected);
+  }
+
+  const bad = resolveAggregationType('bySite');
+  assert.equal(bad.ok, false);
+  if (!bad.ok) assert.match(bad.error, /auto, byPage, byProperty, byNewsShowcasePanel/);
+});
+
+test('searchAnalyticsRequestFields sends camelCase aggregationType like type and scope', () => {
+  assert.deepEqual(
+    searchAnalyticsRequestFields({ type: 'web' }, {}),
+    { type: 'web' },
+  );
+  assert.deepEqual(
+    searchAnalyticsRequestFields({ type: 'web' }, { scope: 'generativeAi', aggregationType: 'byProperty' }),
+    { type: 'web', scope: 'generativeAi', aggregationType: 'byProperty' },
+  );
+});
+
 test('resolveSearchScope accepts overall and generativeAi and only limits search type', () => {
   const omitted = resolveSearchScope(undefined, 'web');
   assert.deepEqual(omitted, { ok: true, scope: undefined });
@@ -213,13 +252,83 @@ test('resolveSearchScope accepts overall and generativeAi and only limits search
 
   const bad = resolveSearchScope('SCOPE_UNSPECIFIED', 'web');
   assert.equal(bad.ok, false);
+});
 
-  // Query grouping is not a documented request error for generativeAi.
-  assert.equal(crossFieldError({
-    searchType: 'web',
-    dimensions: ['query'],
-    filters: [{ dimension: 'query', operator: 'contains', expression: 'shoes' }],
-  }), null);
+test('generativeAi rejects query grouping and query filters before the API call', () => {
+  assert.match(
+    crossFieldError({
+      searchType: 'web',
+      scope: 'generativeAi',
+      dimensions: ['query'],
+      filters: [],
+    }) ?? '',
+    /cannot group by the query dimension/,
+  );
+  assert.match(
+    crossFieldError({
+      searchType: 'web',
+      scope: 'generativeAi',
+      dimensions: ['page'],
+      filters: [{ dimension: 'query', operator: 'contains', expression: 'shoes' }],
+    }) ?? '',
+    /cannot filter by query/,
+  );
+  assert.equal(
+    crossFieldError({
+      searchType: 'web',
+      scope: 'generativeAi',
+      dimensions: ['page'],
+      filters: [],
+    }),
+    null,
+  );
+  assert.equal(
+    crossFieldError({
+      searchType: 'web',
+      dimensions: ['query'],
+      filters: [{ dimension: 'query', operator: 'contains', expression: 'shoes' }],
+    }),
+    null,
+  );
+});
+
+test('byProperty cannot group or filter by page, and is rejected for discover and googleNews', () => {
+  assert.match(
+    crossFieldError({
+      searchType: 'web',
+      aggregationType: 'byProperty',
+      dimensions: ['page'],
+      filters: [],
+    }) ?? '',
+    /cannot be combined with grouping or filtering by page/,
+  );
+  assert.match(
+    crossFieldError({
+      searchType: 'web',
+      aggregationType: 'byProperty',
+      dimensions: ['query'],
+      filters: [{ dimension: 'page', operator: 'equals', expression: 'https://example.com/' }],
+    }) ?? '',
+    /cannot be combined with grouping or filtering by page/,
+  );
+  assert.equal(
+    crossFieldError({
+      searchType: 'web',
+      aggregationType: 'byPage',
+      dimensions: ['page'],
+      filters: [],
+    }),
+    null,
+  );
+  assert.match(
+    crossFieldError({
+      searchType: 'discover',
+      aggregationType: 'byProperty',
+      dimensions: ['date'],
+      filters: [],
+    }) ?? '',
+    /not supported when search_type is discover/,
+  );
 });
 
 test('position is omitted for discover, googleNews, and generativeAi, and is not invented', () => {
